@@ -1172,7 +1172,9 @@ ${anchorUrl ? "A 1ª imagem anexada é OUTRO slide do MESMO carrossel — repliq
 REGRAS: faça EXATAMENTE o ajuste pedido, nem mais nem menos; se ele cita um elemento (cor, título, palavra, fundo), mexa só nele e preserve todo o resto. Se ambíguo, interprete de forma conservadora (a que menos altera). Texto em pt-BR impecável e legível. Responda APENAS com a imagem.`;
       const res = await fetch(`${ctx.supabaseUrl}/functions/v1/generate-slide-images`, {
         method: "POST",
-        headers: { Authorization: ctx.userAuthHeader, apikey: ctx.anonKey, "Content-Type": "application/json" },
+        // Chave de serviço: customPrompt/model/referências são só para chamada interna, e este
+        // ajuste já cobra SLIDE_EDIT_COST aqui embaixo (com o JWT do usuário, cobraria duas vezes).
+        headers: { Authorization: `Bearer ${(globalThis as any).Deno?.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? ""}`, apikey: ctx.anonKey, "Content-Type": "application/json" },
         body: JSON.stringify({
           userId: ctx.userId, model, slide, slideIndex: idx, totalSlides: slides.length,
           contentFormat: content.content_type || "carousel", platform: content.platform || "instagram",

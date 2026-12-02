@@ -2,6 +2,9 @@ import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 import { fetchAI } from "../_shared/ai-gateway.ts";
 import { limparImagem } from "../_shared/sem-metadado.ts";
+import { requireAuth } from "../_shared/require-auth.ts";
+
+const ADMIN_EMAIL = "raul.sxs27@gmail.com"; // mesmo admin do admin-analytics
 
 async function aiGatewayFetch(body: Record<string, unknown>): Promise<Response> {
   try {
@@ -33,8 +36,11 @@ serve(async (req) => {
   }
 
   try {
-    const authHeader = req.headers.get("Authorization");
-    if (!authHeader?.startsWith("Bearer ")) {
+    // Gera e SOBRESCREVE as prévias da galeria de estilos do sistema (custo de imagem e dado de
+    // todos). Antes só checava o prefixo "Bearer " e a anon key pública passava. Agora: só chamada
+    // interna (service key) ou o admin.
+    const auth = await requireAuth(req);
+    if (!auth) {
       return new Response(JSON.stringify({ error: "Unauthorized" }), {
         status: 401, headers: { ...corsHeaders, "Content-Type": "application/json" },
       });
@@ -44,6 +50,15 @@ serve(async (req) => {
       Deno.env.get("SUPABASE_URL")!,
       Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!
     );
+
+    if (!auth.internal) {
+      const { data: quem } = await supabaseAdmin.auth.admin.getUserById(auth.userId!);
+      if (quem?.user?.email !== ADMIN_EMAIL) {
+        return new Response(JSON.stringify({ error: "Forbidden" }), {
+          status: 403, headers: { ...corsHeaders, "Content-Type": "application/json" },
+        });
+      }
+    }
 
     const LOVABLE_API_KEY = Deno.env.get("LOVABLE_API_KEY");
     if (!LOVABLE_API_KEY) throw new Error("LOVABLE_API_KEY is not configured");

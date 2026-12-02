@@ -314,14 +314,33 @@ async function callReplicate(modelId: string, prompt: string, aspectRatio: strin
   return null;
 }
 
+// Preço do slide gerado direto pelo front (alinhado ao SLIDE_EDIT_COST do agente).
+const CUSTO_SLIDE_USUARIO = 10;
+
+// Devolve o crédito cobrado de uma chamada direta quando a imagem não saiu.
+async function devolverCredito(userId: string | null, motivo: string) {
+  if (!userId) return;
+  try {
+    const svc = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!);
+    const { error } = await svc.rpc("grant_credits", {
+      p_user: userId, p_amount: CUSTO_SLIDE_USUARIO, p_reason: "refund", p_payment_ref: null,
+      p_metadata: { action: "slide_image_direct", motivo },
+    });
+    if (error) console.error(`[generate-slide-images] falha ao devolver crédito: ${error.message}`);
+  } catch (e: any) {
+    console.error(`[generate-slide-images] falha ao devolver crédito: ${e?.message || e}`);
+  }
+}
+
 serve(async (req) => {
   if (req.method === "OPTIONS") {
     return new Response(null, { headers: corsHeaders });
   }
 
   const t0 = Date.now();
+  let usuarioCobrado: string | null = null;
   try {
-    const authHeader = req.headers.get("Authorization");
+    const authHeader = req.headers.get("Authorization") ?? "";
     // Antes só checava o prefixo "Bearer" → endpoint público (abuso de custo de geração de imagem).
     // Agora exige service key (interno, via ai-chat) OU JWT de usuário válido (front/agente).
     const auth = await requireAuth(req);
@@ -362,6 +381,40 @@ serve(async (req) => {
       model: requestModel, // "gpt-image-2" | "nano-banana" | "seedream" — força modelo (Studio); ausente = hybrid por aspect
     } = await req.json();
     const platform = requestPlatform || "instagram";
+
+    // ── Chamada direta de usuário (front) ──
+    // Antes qualquer usuário logado gerava imagem de graça e com prompt livre (customPrompt),
+    // modelo e referências à escolha: um gerador de imagem gratuito para quem tivesse conta.
+    // customPrompt/referenceImageUrls/model são só para chamadas internas (ai-chat, agente),
+    // que cobram o crédito do lado delas. O usuário direto paga o slide e só usa marca própria.
+    if (!auth.internal) {
+      if (customPrompt || externalReferenceUrls?.length || requestModel) {
+        return new Response(JSON.stringify({ error: "Parâmetro disponível só para uso interno." }), {
+          status: 400, headers: { ...corsHeaders, "Content-Type": "application/json" },
+        });
+      }
+      if (brandId) {
+        const { data: marca } = await supabaseAdmin.from("brands").select("owner_user_id").eq("id", brandId).maybeSingle();
+        if (!marca || (marca as any).owner_user_id !== auth.userId) {
+          return new Response(JSON.stringify({ error: "Marca não encontrada." }), {
+            status: 403, headers: { ...corsHeaders, "Content-Type": "application/json" },
+          });
+        }
+      }
+      // Cobra ANTES de gerar: cobrar no fim deixaria disparar várias gerações em paralelo
+      // com saldo para uma só. Se a imagem não sair, devolve (devolverCredito).
+      const { error: spendErr } = await supabaseAdmin.rpc("spend_credits", {
+        p_user: auth.userId, p_amount: CUSTO_SLIDE_USUARIO, p_generation_id: null,
+        p_metadata: { action: "slide_image_direct", slideIndex: slideIndex ?? null },
+      });
+      if (spendErr) {
+        const semSaldo = /INSUFFICIENT_CREDITS/.test(spendErr.message || "");
+        return new Response(JSON.stringify({ error: semSaldo ? "Créditos insuficientes." : "Não foi possível cobrar os créditos." }), {
+          status: semSaldo ? 402 : 500, headers: { ...corsHeaders, "Content-Type": "application/json" },
+        });
+      }
+      usuarioCobrado = auth.userId;
+    }
 
     // ── Per-user Gemini key override ──
     // If the user has their own Google AI Studio key saved in profiles.gemini_api_key,
@@ -926,6 +979,7 @@ ${brandColorHint}
     }
 
     if (!base64Image && !fallbackImageResult) {
+      await devolverCredito(usuarioCobrado, "sem_imagem");
       return new Response(JSON.stringify({
         success: true, imageUrl: null, bgImageUrl: null,
         debug: { templateSetId, templateSetName, categoryId: resolvedCategoryId, referencesUsedCount: referenceImageUrls.length, referenceExampleIds, fallbackLevel: fallbackLabels[fallbackLevel], backgroundOnly: isBgOnly },
@@ -992,6 +1046,7 @@ ${brandColorHint}
 
   } catch (error) {
     console.error("[generate-slide-images] error:", error);
+    await devolverCredito(usuarioCobrado, "erro");
     return new Response(JSON.stringify({
       error: error instanceof Error ? error.message : "Unknown error",
     }), {

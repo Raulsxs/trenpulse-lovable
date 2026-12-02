@@ -6,6 +6,7 @@
  * Processes published content from the last 30 days.
  */
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
+import { requireAuth } from "../_shared/require-auth.ts";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -19,8 +20,16 @@ Deno.serve(async (req) => {
   }
 
   try {
+    // Antes não tinha nenhuma checagem: qualquer um disparava a coleta para qualquer usuário.
+    // Usuário só atualiza as próprias métricas; o body.user_id vale só na chamada interna (cron).
+    const auth = await requireAuth(req);
+    if (!auth) {
+      return new Response(JSON.stringify({ error: "Unauthorized" }), {
+        status: 401, headers: { ...corsHeaders, "Content-Type": "application/json" },
+      });
+    }
     const body = await req.json().catch(() => ({}));
-    const targetUserId = body.user_id; // optional: fetch for specific user
+    const targetUserId = auth.internal ? body.user_id : auth.userId;
 
     const supabase = createClient(
       Deno.env.get("SUPABASE_URL")!,
