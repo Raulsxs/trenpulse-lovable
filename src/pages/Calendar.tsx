@@ -40,7 +40,8 @@ import SlideBgOverlayRenderer from "@/components/content/SlideBgOverlayRenderer"
 import OffScreenSlideRenderer from "@/components/content/OffScreenSlideRenderer";
 import RecurringSchedules from "@/components/calendar/RecurringSchedules";
 import ScheduleModal from "@/components/content/ScheduleModal";
-import { getSlideRenderMode } from "@/lib/slideUtils";
+import { getSlideRenderMode, isVideoUrl, nomeDoFormato, slidesDaArtePronta } from "@/lib/slideUtils";
+import MediaThumb from "@/components/content/MediaThumb";
 import { useSlideCapture } from "@/hooks/useSlideCapture";
 import {
   format,
@@ -555,11 +556,19 @@ const Calendar = () => {
       return isSameDay(local, day) && local.getHours() === hour;
     });
 
-  const formatBadge = (type: string) => {
-    switch (type) {
-      case "carousel": return "Carrossel";
-      case "story": return "Story";
-      default: return "Post";
+  const formatBadge = nomeDoFormato;
+
+  const statusLabel = (status: string) => {
+    switch (status) {
+      case "draft": return "Rascunho";
+      case "approved": return "Aprovado";
+      case "scheduled": return "Agendado";
+      case "processing": return "Publicando";
+      case "published": return "Publicado";
+      // "Publicado" era o texto de qualquer status desconhecido, inclusive de post que FALHOU.
+      case "failed": return "Falhou";
+      case "rejected": return "Rejeitado";
+      default: return "Rascunho";
     }
   };
 
@@ -569,6 +578,7 @@ const Calendar = () => {
       case "approved": return "bg-success/15 text-success border-success/30";
       case "scheduled": return "bg-primary/15 text-primary border-primary/30";
       case "published": return "bg-accent/15 text-accent border-accent/30";
+      case "failed": return "bg-destructive/15 text-destructive border-destructive/30";
       default: return "bg-muted text-muted-foreground";
     }
   };
@@ -604,7 +614,7 @@ const Calendar = () => {
 
     return (
       <div className="rounded-md overflow-hidden flex-shrink-0" style={{ width: miniW, height: miniH }}>
-        <img src={imageUrl} alt="" draggable={false} className="w-full h-full object-cover" loading="lazy" />
+        <MediaThumb src={imageUrl} />
       </div>
     );
   };
@@ -640,7 +650,7 @@ const Calendar = () => {
           style={{ height: HOUR_HEIGHT - 12 }}
         >
           {imageUrl ? (
-            <img src={imageUrl} alt="" draggable={false} className="w-full h-full object-cover" loading="lazy" />
+            <MediaThumb src={imageUrl} />
           ) : (
             <div className="w-full h-full bg-muted flex items-center justify-center">
               <span className="text-[9px] text-muted-foreground truncate px-1">{item.title?.slice(0, 12)}</span>
@@ -680,23 +690,26 @@ const Calendar = () => {
           )}
           {imageUrl ? (
             <div className="rounded overflow-hidden flex-shrink-0" style={dense ? { width: 24, height: 24 } : { width: 36, height: isStory ? 64 : 48 }}>
-              {/* draggable={false} é o que faz o arrastar funcionar de primeira: sem isso o browser
-                  inicia o drag NATIVO da imagem (payload = URL do arquivo) em vez do drag do card,
-                  e o drop chega sem o id do conteúdo. Era preciso pegar o card fora da miniatura —
-                  daí a sensação de "tem que clicar antes pra depois arrastar". */}
-              <img src={imageUrl} alt="" draggable={false} className="w-full h-full object-cover" loading="lazy" />
+              {/* MediaThumb desliga o drag nativo da imagem. Sem isso o drop chega sem o id do conteúdo. */}
+              <MediaThumb src={imageUrl} />
             </div>
           ) : <MiniSlidePreview item={item} />}
           <div className="flex-1 min-w-0">
             <p className="text-[11px] font-medium text-foreground truncate leading-tight">{item.title}</p>
             <div className={`flex items-center gap-1 mt-0.5 ${dense ? "flex-nowrap" : "flex-wrap"}`}>
-              <Badge variant="outline" className="text-[9px] px-1 py-0 leading-tight">{formatBadge(item.content_type)}</Badge>
+              {/* No mês a hora vem primeiro e o formato encurta: o contrário empurrava a hora para o dia ao lado. */}
+              {dense && item.scheduled_at && (
+                <span className="text-[10px] font-medium text-muted-foreground shrink-0 tabular-nums">{format(new Date(item.scheduled_at), "HH:mm")}</span>
+              )}
+              {dense
+                ? <span className="text-[10px] text-muted-foreground truncate min-w-0">{formatBadge(item.content_type)}</span>
+                : <Badge variant="outline" className="text-[9px] px-1 py-0 leading-tight">{formatBadge(item.content_type)}</Badge>}
               {/* Na célula do mês o espaço é o recurso escasso: o nome do template quebraria a linha
                   e empurraria o terceiro card pra fora do dia. Ele continua visível no card grande. */}
               {item.templates && !dense && (
                 <Badge variant="secondary" className="text-[9px] px-1 py-0 leading-tight truncate max-w-[100px]">{item.templates.name}</Badge>
               )}
-              {item.scheduled_at && (
+              {item.scheduled_at && !dense && (
                 <span className="text-[9px] text-muted-foreground">
                   {format(new Date(item.scheduled_at), "HH:mm")}
                 </span>
@@ -723,7 +736,7 @@ const Calendar = () => {
               Organize e agende seus conteúdos
             </p>
           </div>
-          <div className="flex items-center gap-1.5">
+          <div className="flex flex-wrap items-center gap-1.5">
             <Button variant="outline" size="sm" onClick={goToToday} className="text-xs h-8">
               Hoje
             </Button>
@@ -841,7 +854,7 @@ const Calendar = () => {
           </div>
         </div>
 
-        <div className="grid grid-cols-1 lg:grid-cols-[260px_1fr] gap-4">
+        <div className="grid grid-cols-1 lg:grid-cols-[200px_minmax(0,1fr)] xl:grid-cols-[260px_minmax(0,1fr)] gap-4">
           {/* Backlog */}
           <Card className="shadow-card border-border/50 h-fit lg:sticky lg:top-4">
             <CardHeader className="p-3 pb-2">
@@ -960,6 +973,8 @@ const Calendar = () => {
                 </div>
               ) : (
                 /* ====== MONTH VIEW ====== */
+                // overflow-x-auto: abaixo de 600 px de coluna, sábado e domingo ficavam fora do alcance.
+                <div className="overflow-x-auto">
                 <div className="grid grid-cols-7 min-w-[600px]">
                   {["Seg", "Ter", "Qua", "Qui", "Sex", "Sáb", "Dom"].map(d => (
                     <div key={d} className="p-2 text-center text-[11px] font-semibold text-muted-foreground border-b border-border bg-muted/50 uppercase tracking-wide">
@@ -1008,6 +1023,7 @@ const Calendar = () => {
                     );
                   })}
                 </div>
+                </div>
               )}
             </CardContent>
           </Card>
@@ -1016,7 +1032,7 @@ const Calendar = () => {
 
       {/* Detail Sheet */}
       <Sheet open={!!selectedContent} onOpenChange={() => setSelectedContent(null)}>
-        <SheetContent className="sm:max-w-md overflow-y-auto max-h-screen">
+        <SheetContent className="w-full sm:max-w-md overflow-y-auto max-h-screen">
           {selectedContent && (
             <>
               <SheetHeader>
@@ -1024,14 +1040,18 @@ const Calendar = () => {
               </SheetHeader>
               <div className="mt-4 space-y-4 pb-8">
                 {/* Slide Carousel */}
-                {selectedContent.slides && selectedContent.slides.length > 0 && (() => {
-                  const slides = selectedContent.slides;
+                {(selectedContent.slides?.length || selectedContent.image_urls?.length) ? (() => {
+                  // Arte pronta e vídeo têm `slides: []`: a prévia sai de image_urls.
+                  const slides: any[] = selectedContent.slides?.length
+                    ? selectedContent.slides
+                    : slidesDaArtePronta(selectedContent.slides, selectedContent.image_urls);
                   const currentSlide = slides[previewSlideIndex];
                   const hasMultiple = slides.length > 1;
                   const isStory = selectedContent.content_type === "story";
                   const RENDER_W = 1080;
-                  const RENDER_H = isStory ? 1920 : 1350;
-                  const PREVIEW_W = 360;
+                  const RENDER_H = isStory || isVideoUrl(selectedContent.image_urls?.[0]) ? 1920 : 1350;
+                  // 320 cabe no celular de 390 px com a margem do painel; 360 passava da borda.
+                  const PREVIEW_W = 320;
                   const scale = PREVIEW_W / RENDER_W;
                   const PREVIEW_H = Math.round(RENDER_H * scale);
 
@@ -1043,15 +1063,16 @@ const Calendar = () => {
                   return (
                     <div className="relative">
                       <div
-                        className="rounded-lg overflow-hidden mx-auto"
+                        className="rounded-lg overflow-hidden mx-auto bg-muted"
                         style={{ width: PREVIEW_W, height: PREVIEW_H }}
                       >
                         {compositeUrl || slideImageUrl ? (
                           // Show the actual final image directly
-                          <img
+                          <MediaThumb
                             src={compositeUrl || slideImageUrl}
                             alt={selectedContent.title}
-                            className="w-full h-full object-cover"
+                            fit="contain"
+                            controls={isVideoUrl(compositeUrl || slideImageUrl)}
                           />
                         ) : (
                           // Fallback: render via template system (for legacy content without images)
@@ -1129,16 +1150,14 @@ const Calendar = () => {
                       )}
                     </div>
                   );
-                })()}
+                })() : null}
 
                 {/* Info */}
                 <div className="space-y-2">
                   <div className="flex items-center justify-between">
                     <span className="text-sm text-muted-foreground">Status</span>
                     <Badge className={statusColor(selectedContent.status)}>
-                      {selectedContent.status === "draft" ? "Rascunho" :
-                       selectedContent.status === "approved" ? "Aprovado" :
-                       selectedContent.status === "scheduled" ? "Agendado" : "Publicado"}
+                      {statusLabel(selectedContent.status)}
                     </Badge>
                   </div>
                    <div className="flex items-center justify-between">
@@ -1173,10 +1192,12 @@ const Calendar = () => {
                       </span>
                     </div>
                   )}
-                  <div className="flex items-center justify-between">
-                    <span className="text-sm text-muted-foreground">Slides</span>
-                    <span className="text-sm font-medium">{selectedContent.slides?.length || 0}</span>
-                  </div>
+                  {Math.max(selectedContent.slides?.length || 0, selectedContent.image_urls?.length || 0) > 1 && (
+                    <div className="flex items-center justify-between">
+                      <span className="text-sm text-muted-foreground">Slides</span>
+                      <span className="text-sm font-medium">{Math.max(selectedContent.slides?.length || 0, selectedContent.image_urls?.length || 0)}</span>
+                    </div>
+                  )}
                 </div>
 
                 {selectedContent.caption && (

@@ -26,7 +26,7 @@ interface Step {
   action: () => void;
 }
 
-export default function FirstSteps({ onPickPrompt }: { onPickPrompt?: (text: string) => void }) {
+export default function FirstSteps({ onPickPrompt, onCopyBrand }: { onPickPrompt?: (text: string) => void; onCopyBrand?: () => void }) {
   const navigate = useNavigate();
   const [state, setState] = useState<{ brand: boolean; generated: boolean; connected: boolean; published: boolean } | null>(null);
   const [dismissed, setDismissed] = useState(() => {
@@ -63,7 +63,7 @@ export default function FirstSteps({ onPickPrompt }: { onPickPrompt?: (text: str
     {
       key: "brand", icon: Palette, label: "Criar sua marca",
       hint: "Suas cores e seu logo entram em toda peça automaticamente.",
-      done: state.brand, action: () => navigate("/brands/new"),
+      done: state.brand, action: () => (onCopyBrand ? onCopyBrand() : navigate("/brands/new")),
     },
     {
       key: "generate", icon: Sparkles, label: "Gerar seu primeiro conteúdo",

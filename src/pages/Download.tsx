@@ -7,6 +7,7 @@ import { Badge } from "@/components/ui/badge";
 import { Progress } from "@/components/ui/progress";
 import { toast } from "sonner";
 import { supabase } from "@/integrations/supabase/client";
+import { slidesDaArtePronta } from "@/lib/slideUtils";
 import SlideTemplateRenderer from "@/components/content/SlideTemplateRenderer";
 import { getContentDimensions } from "@/lib/contentDimensions";
 import { generatePdfFromSlides, downloadPdf } from "@/lib/pdfGenerator";
@@ -91,7 +92,9 @@ const DownloadPage = () => {
         if (error) throw error;
         // Normalize slides to ensure image_url is populated
         const rawContent = data as unknown as GeneratedContent;
-        rawContent.slides = (rawContent.slides || []).map(s => ({
+        // Arte pronta tem `slides: []`: sem isto o ZIP saía sem nenhuma imagem.
+        const daArte = slidesDaArtePronta(rawContent.slides, rawContent.image_urls) as Slide[];
+        rawContent.slides = (daArte.length ? daArte : rawContent.slides || []).map(s => ({
           ...s,
           image_url: s.image_url || s.previewImage || undefined,
           previewImage: s.image_url || s.previewImage || undefined,
@@ -196,7 +199,8 @@ const DownloadPage = () => {
         setProgress(10 + Math.floor((i / slides.length) * 70));
         setProgressMessage(`Renderizando slide ${i + 1} de ${slides.length}...`);
         const blob = await captureSlide(i);
-        zip.file(`slide_${String(i + 1).padStart(2, "0")}.png`, blob);
+        const ext = blob.type.startsWith("video/") ? "mp4" : "png";
+        zip.file(`slide_${String(i + 1).padStart(2, "0")}.${ext}`, blob);
       }
 
       // Add caption text file
@@ -208,8 +212,9 @@ const DownloadPage = () => {
       if (content.hashtags?.length) {
         captionText += `HASHTAGS:\n${content.hashtags.join(" ")}\n\n`;
       }
-      captionText += `SLIDES:\n`;
+      if (slides.some((s) => s.headline || s.body)) captionText += `SLIDES:\n`;
       slides.forEach((slide, i) => {
+        if (!slide.headline && !slide.body) return;
         captionText += `\n--- Slide ${i + 1} ---\n`;
         captionText += `Headline: ${slide.headline}\n`;
         captionText += `Body: ${slide.body}\n`;
@@ -260,7 +265,7 @@ const DownloadPage = () => {
       // O número explícito existe porque "veio só a primeira imagem" é uma queixa que aparece mesmo
       // quando o ZIP está completo: o usuário abre o arquivo, vê a capa e não rola a lista.
       toast.success("Download concluído!", {
-        description: `${slides.length} ${slides.length === 1 ? "imagem" : "imagens"} (slide_01…slide_${String(slides.length).padStart(2, "0")}.png) + legendas.txt no ZIP.`,
+        description: `${slides.length} ${slides.length === 1 ? "imagem" : "imagens"} e legendas.txt no ZIP.`,
       });
     } catch (error) {
       console.error("Download error:", error);
@@ -412,7 +417,7 @@ const DownloadPage = () => {
             <CardHeader>
               <CardTitle className="font-heading text-lg">Exportar PNG/ZIP</CardTitle>
               <CardDescription>
-                {downloading ? "Renderizando slides com template..." : "Renderização determinística via template — sem depender de IA para layout"}
+                {downloading ? "Preparando as imagens…" : "As imagens do conteúdo e a legenda, em um arquivo ZIP"}
               </CardDescription>
             </CardHeader>
             <CardContent className="space-y-4">
@@ -421,9 +426,9 @@ const DownloadPage = () => {
                   <FileImage className="w-5 h-5 text-primary" />
                   <div className="flex-1">
                     <p className="text-sm font-medium">
-                      {content.slides.length} imagens PNG
+                      {content.slides.length} {content.slides.length === 1 ? "arquivo" : "arquivos"}
                     </p>
-                    <p className="text-xs text-muted-foreground">{dims.width}×{dims.height}px — renderizado via template</p>
+                    <p className="text-xs text-muted-foreground">{dims.width}×{dims.height}px</p>
                   </div>
                   <Badge variant="outline">PNG</Badge>
                 </div>

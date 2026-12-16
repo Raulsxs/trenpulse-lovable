@@ -12,6 +12,7 @@ import { Loader2, Plus, Trash2, Repeat, Upload, Image as ImageIcon, AlertTriangl
 import { Checkbox } from "@/components/ui/checkbox";
 import { useConnectedAccounts } from "@/hooks/useConnectedAccounts";
 import { supabase } from "@/integrations/supabase/client";
+import MediaThumb from "@/components/content/MediaThumb";
 import { toast } from "sonner";
 
 interface RecurringSchedule {
@@ -360,7 +361,7 @@ export default function RecurringSchedules({ userId }: { userId: string }) {
                   className={`flex items-center gap-3 p-3 rounded-lg border ${sched.active ? "border-border bg-background" : "border-dashed border-border/60 bg-muted/30 opacity-70"}`}
                 >
                   {preview ? (
-                    <img src={preview} alt="" className="w-12 h-12 rounded object-cover shrink-0" />
+                    <div className="w-12 h-12 rounded overflow-hidden shrink-0"><MediaThumb src={preview} /></div>
                   ) : (
                     <div className="w-12 h-12 rounded bg-muted flex items-center justify-center shrink-0">
                       <ImageIcon className="w-5 h-5 text-muted-foreground" />

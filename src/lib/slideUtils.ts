@@ -51,6 +51,38 @@ export function getSlideImageUrl(slide: SlideBase | null | undefined): string | 
   return slide.image_url || slide.previewImage || slide.imageUrl || slide.image || undefined;
 }
 
+// ══════ MÍDIA PRONTA (arte ou vídeo enviado, sem slides) ══════
+
+/** `image_urls` guarda imagem e vídeo no mesmo campo: é a extensão que diz qual é. */
+export function isVideoUrl(url?: string | null): boolean {
+  return !!url && /\.(mp4|webm|mov)([?#]|$)/i.test(url);
+}
+
+/**
+ * Arte pronta (enviada pelo MCP, pelo chat ou como vídeo) é gravada com `slides: []` e só `image_urls`.
+ * As telas de prévia foram feitas para ler `slides`, então mostravam vazio. Aqui a lista é montada na
+ * memória a partir das imagens. NÃO gravar no banco: `slides` vazio é o que identifica arte pronta.
+ */
+export function slidesDaArtePronta(slides: unknown, imageUrls: unknown): SlideBase[] {
+  if (Array.isArray(slides) && slides.length > 0) return [];
+  if (!Array.isArray(imageUrls)) return [];
+  return imageUrls
+    .filter((u): u is string => typeof u === "string" && !!u)
+    .map((u) => ({ headline: "", body: "", image_url: u, previewImage: u, render_mode: "ai_full_design" }));
+}
+
+/** Nome do formato na tela. Vídeo e documento caíam em "Post". */
+export function nomeDoFormato(contentType?: string | null): string {
+  switch (contentType) {
+    case "carousel": return "Carrossel";
+    case "story": return "Story";
+    case "video": return "Vídeo";
+    case "document": return "Documento";
+    case "article": return "Artigo";
+    default: return "Post";
+  }
+}
+
 // ══════ AI_BG_OVERLAY MODE HELPERS ══════
 
 export interface SlideMediaFields {

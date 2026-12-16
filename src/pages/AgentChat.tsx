@@ -11,13 +11,14 @@ import { supabase } from "@/integrations/supabase/client";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { toast } from "sonner";
-import { Sparkles, Send, Loader2, Paperclip, X, Bot, Wand2, Coins, Square, Plus, Check, AlertTriangle, Image as ImageIcon, LayoutGrid, CalendarClock, ListChecks, FileText, Upload, ChevronDown, Palette, Newspaper, Smartphone, MessageSquareQuote, Linkedin, HelpCircle, PlayCircle, Film } from "lucide-react";
+import { Sparkles, Send, Loader2, Paperclip, X, Bot, Wand2, Coins, Square, Plus, Check, AlertTriangle, Image as ImageIcon, LayoutGrid, CalendarClock, ListChecks, FileText, Upload, ChevronDown, Palette, Newspaper, Smartphone, MessageSquareQuote, Linkedin, HelpCircle, PlayCircle, Film, Copy } from "lucide-react";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import ActionCard from "@/components/chat/ActionCard";
 import ConfirmAction from "@/components/chat/ConfirmAction";
 import QueuePanel from "@/components/chat/QueuePanel";
 import FirstSteps from "@/components/onboarding/FirstSteps";
 import HelpCenterModal from "@/components/onboarding/HelpCenterModal";
+import CopyBrandDialog from "@/components/brand/CopyBrandDialog";
 import { CONTENT_FORMATS } from "@/lib/formats";
 import { escolherMarcaDeFotos } from "@/lib/fotosPessoais";
 import { useCredits } from "@/hooks/useCredits";
@@ -102,6 +103,7 @@ export default function AgentChat() {
   const [uiMessages, setUiMessages] = useState<Msg[]>([]);
   const [input, setInput] = useState("");
   const [sending, setSending] = useState(false);
+  const [copyBrandOpen, setCopyBrandOpen] = useState(false);
   const [brands, setBrands] = useState<{ id: string; name: string; creation_mode?: string | null }[]>([]);
   // Modo e marca PERSISTEM entre sessões (quem prefere Econômico / uma marca fixa não re-seleciona toda vez).
   const [brandId, setBrandId] = useState<string>(() => { try { return localStorage.getItem("tp_agent_brand") || ""; } catch { return ""; } });
@@ -580,7 +582,18 @@ export default function AgentChat() {
                 novo lia. Quem não sabe o que é prompt já começa se sentindo fora do lugar. */}
             <h2 className="text-lg font-bold leading-snug">Me diz o que postar. Eu faço o resto.</h2>
             <p className="text-sm text-muted-foreground mt-1 mb-5">Escreva o assunto em português normal. Eu crio a arte, aplico a sua marca, e publico ou agendo pra você.</p>
-            <FirstSteps onPickPrompt={(t) => { setInput(t); inputRef.current?.focus(); }} />
+            <button
+              type="button"
+              onClick={() => setCopyBrandOpen(true)}
+              className="group w-full flex items-center gap-3 rounded-xl border border-primary/40 bg-primary/[0.05] px-3.5 py-3 mb-4 text-left hover:border-primary hover:bg-primary/[0.08] transition-colors"
+            >
+              <span className="w-9 h-9 rounded-lg bg-primary text-primary-foreground grid place-items-center shrink-0"><Copy className="w-4 h-4" /></span>
+              <span className="min-w-0 flex-1">
+                <span className="block text-sm font-semibold">Copiar marca</span>
+                <span className="block text-[13px] text-muted-foreground leading-snug">Suba posts que você já usa e eu sigo o mesmo padrão.</span>
+              </span>
+            </button>
+            <FirstSteps onPickPrompt={(t) => { setInput(t); inputRef.current?.focus(); }} onCopyBrand={() => setCopyBrandOpen(true)} />
             <div className="grid sm:grid-cols-2 gap-2">
               {SUGGESTIONS.map((s, i) => {
                 const Icon = s.icon;
@@ -743,9 +756,13 @@ export default function AgentChat() {
                   );
                 })}
                 <div className="mt-1 pt-1 border-t border-border">
+                  <button type="button" onClick={() => { setBrandOpen(false); setCopyBrandOpen(true); }}
+                    className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-xs text-left text-primary font-semibold hover:bg-primary/5 transition-colors">
+                    <Copy className="w-3.5 h-3.5 shrink-0" /> Copiar marca dos meus posts
+                  </button>
                   <button type="button" onClick={() => { setBrandOpen(false); navigate("/brands/new"); }}
                     className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-xs text-left text-primary font-semibold hover:bg-primary/5 transition-colors">
-                    <Plus className="w-3.5 h-3.5 shrink-0" /> Criar marca
+                    <Plus className="w-3.5 h-3.5 shrink-0" /> Criar marca do zero
                   </button>
                 </div>
               </PopoverContent>
@@ -832,6 +849,11 @@ export default function AgentChat() {
       />
 
       <HelpCenterModal open={helpOpen} onOpenChange={setHelpOpen} />
+      <CopyBrandDialog
+        open={copyBrandOpen}
+        onOpenChange={setCopyBrandOpen}
+        onUse={(id) => { setBrandId(id); setInput("Crie um post sobre: "); setTimeout(() => inputRef.current?.focus(), 0); }}
+      />
     </div>
   );
 }

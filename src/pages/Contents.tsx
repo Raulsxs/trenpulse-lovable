@@ -21,6 +21,8 @@ import {
 } from "@/components/ui/alert-dialog";
 import { toast } from "sonner";
 import { supabase } from "@/integrations/supabase/client";
+import { nomeDoFormato } from "@/lib/slideUtils";
+import MediaThumb from "@/components/content/MediaThumb";
 import {
   FileText,
   Download,
@@ -56,6 +58,7 @@ interface GeneratedContent {
   brand_id: string | null;
   created_at: string;
   scheduled_at: string | null;
+  slide_count: number | null;
 }
 
 type StatusFilter = "all" | "draft" | "approved" | "scheduled";
@@ -113,6 +116,9 @@ const Contents = () => {
   };
 
   const getStatusIcon = (status: string, scheduledAt: string | null) => {
+    // O que já saiu (ou falhou) mantém a data do agendamento: o status vem antes dela.
+    if (status === "published") return <CheckCircle className="w-4 h-4 text-success" />;
+    if (status === "failed") return <XCircle className="w-4 h-4 text-destructive" />;
     if (scheduledAt) {
       return <CalendarClock className="w-4 h-4 text-primary" />;
     }
@@ -127,6 +133,8 @@ const Contents = () => {
   };
 
   const getStatusLabel = (status: string, scheduledAt: string | null) => {
+    if (status === "published") return "Publicado";
+    if (status === "failed") return "Falhou";
     if (scheduledAt) {
       return "Agendado";
     }
@@ -140,16 +148,10 @@ const Contents = () => {
     }
   };
 
-  const getContentTypeLabel = (type: string) => {
-    switch (type) {
-      case "carousel":
-        return "Carrossel";
-      case "story":
-        return "Story";
-      default:
-        return "Post";
-    }
-  };
+  const getContentTypeLabel = nomeDoFormato;
+
+  // `slides` não vem na consulta da lista (pesa demais); a contagem vem da coluna ou das imagens.
+  const contarSlides = (c: GeneratedContent) => Math.max(c.slide_count || 0, c.image_urls?.length || 0);
 
   const handleRegerar = (content: GeneratedContent) => {
     // "Regerar no mesmo estilo": leva pro Studio em Replicar, com a marca do post e a imagem
@@ -165,10 +167,14 @@ const Contents = () => {
     });
   };
 
+  // Publicado e falhado continuam com scheduled_at: sem olhar o status, entravam na conta de agendados.
+  const estaAgendado = (c: GeneratedContent) =>
+    !!c.scheduled_at && c.status !== "published" && c.status !== "failed";
+
   const filteredContents = contents.filter((content) => {
     // Status filter
     if (statusFilter !== "all") {
-      if (statusFilter === "scheduled" && !content.scheduled_at) return false;
+      if (statusFilter === "scheduled" && !estaAgendado(content)) return false;
       if (statusFilter === "draft" && content.status !== "draft") return false;
       if (statusFilter === "approved" && content.status !== "approved") return false;
     }
@@ -192,7 +198,7 @@ const Contents = () => {
     all: contents.length,
     draft: contents.filter((c) => c.status === "draft").length,
     approved: contents.filter((c) => c.status === "approved").length,
-    scheduled: contents.filter((c) => c.scheduled_at).length,
+    scheduled: contents.filter(estaAgendado).length,
   });
 
   const counts = getCounts();
@@ -250,8 +256,8 @@ const Contents = () => {
               </SelectContent>
             </Select>
           )}
-          <Tabs value={statusFilter} onValueChange={(v) => setStatusFilter(v as StatusFilter)}>
-            <TabsList>
+          <Tabs value={statusFilter} onValueChange={(v) => setStatusFilter(v as StatusFilter)} className="max-w-full overflow-x-auto">
+            <TabsList className="w-max">
               <TabsTrigger value="all" className="gap-1.5">
                 Todos
                 <Badge variant="secondary" className="h-5 px-1.5 text-xs">
@@ -317,7 +323,11 @@ const Contents = () => {
                   {/* Status Bar */}
                   <div
                     className={`h-1 w-full ${
-                      content.scheduled_at
+                      content.status === "published"
+                        ? "bg-success"
+                        : content.status === "failed"
+                        ? "bg-destructive"
+                        : content.scheduled_at
                         ? "bg-primary"
                         : content.status === "approved"
                         ? "bg-success"
@@ -326,6 +336,15 @@ const Contents = () => {
                         : "bg-warning"
                     }`}
                   />
+
+                  <button
+                    type="button"
+                    onClick={() => navigate(`/content/${content.id}`)}
+                    aria-label={`Abrir ${content.title}`}
+                    className="block w-full aspect-[4/3] bg-muted overflow-hidden"
+                  >
+                    <MediaThumb src={content.image_urls?.[0]} alt={content.title} fit="contain" />
+                  </button>
 
                   <div className="p-5">
                     {/* Header */}
@@ -353,10 +372,12 @@ const Contents = () => {
 
                     {/* Meta */}
                     <div className="flex items-center gap-4 text-xs text-muted-foreground mb-4">
-                      <div className="flex items-center gap-1">
-                        <Layers className="w-3.5 h-3.5" />
-                        <span>{content.slides?.length || 0} slides</span>
-                      </div>
+                      {contarSlides(content) > 1 && (
+                        <div className="flex items-center gap-1">
+                          <Layers className="w-3.5 h-3.5" />
+                          <span>{contarSlides(content)} slides</span>
+                        </div>
+                      )}
                       <div className="flex items-center gap-1">
                         <Calendar className="w-3.5 h-3.5" />
                         <span>
@@ -376,7 +397,7 @@ const Contents = () => {
                         <Eye className="w-4 h-4" />
                         Ver
                       </Button>
-                      <Button
+                      {content.content_type !== "video" && <Button
                         variant="outline"
                         size="sm"
                         className="flex-1 gap-1.5"
@@ -385,7 +406,7 @@ const Contents = () => {
                       >
                         <RefreshCw className="w-4 h-4" />
                         Regerar
-                      </Button>
+                      </Button>}
                       <Button
                         variant="ghost"
                         size="sm"

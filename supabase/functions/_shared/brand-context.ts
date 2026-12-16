@@ -147,6 +147,18 @@ export function buildBrandContext(brand: any): string {
     parts.push(`Padrões visuais a seguir:\n${patterns.map((s) => `- ${s}`).join("\n")}`);
   }
 
+  // ── Fixo x assunto ──
+  // Sem esta separação o modelo copiava também o CONTEÚDO dos exemplos: num teste com a marca PulseID,
+  // a foto de uma ponte e o número "04" do post original voltaram em peças sobre outro tema.
+  const fixos = bullets(sg?.elementos_fixos);
+  if (fixos.length) {
+    parts.push(`ASSINATURA DA MARCA (repita em toda peça, na mesma posição e proporção):\n${fixos.map((s) => `- ${s}`).join("\n")}`);
+  }
+  const doAssunto = bullets(sg?.elementos_do_assunto);
+  if (doAssunto.length) {
+    parts.push(`NÃO copie dos exemplos (pertence ao assunto daqueles posts; troque por algo do tema atual):\n${doAssunto.map((s) => `- ${s}`).join("\n")}`);
+  }
+
   // ── Nota visual custom (legado) — SEMPRE incluir (o EDIT antigo perdia isto) ──
   const prefs = brand.visual_preferences && typeof brand.visual_preferences === "object"
     ? (brand.visual_preferences as any)

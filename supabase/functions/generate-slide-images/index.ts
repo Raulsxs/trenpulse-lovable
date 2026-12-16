@@ -27,8 +27,11 @@ const CUSTO_IMAGEM_USD: Record<string, number> = {
   "inference-sh/gemini-3-1-flash-image": 0.076,
   "inference-sh/gemini-2-5-flash-image": 0.039,
   // Proxy: o Lovable cobra em créditos de plano, não em USD por chamada. Usamos o preço do mesmo
-  // modelo no OpenRouter (medido: US$ 0,1384) para o número não ficar em branco.
-  "lovable-gateway/gemini-3-pro": 0.1384,
+  // modelo no OpenRouter para o número não ficar em branco. Até 16/12/2026 a linha dizia
+  // "gemini-3-pro" a US$ 0,1384, mas o gateway sempre chamou o gemini-2.5-flash-image: o custo de
+  // imagem do painel estava inflado.
+  "lovable-gateway/gemini-2-5-flash-image": 0.039,
+  "google-direct/shared-key": 0.1384,
   // Key do próprio usuário: quem paga o Google é ELE, não a TrendPulse. Zero de propósito.
   "google-direct/user-key": 0,
 };
@@ -452,6 +455,8 @@ serve(async (req) => {
     // customPrompt always means full design (user expects complete image)
     const isBgOnly = customPrompt ? false : (backgroundOnly !== false);
 
+    // Proporção do caminho reserva (generateImage). Mesma regra do `aspectRatio` do caminho principal.
+    const proporcaoFinal = contentFormat === "story" ? "9:16" : platform === "linkedin" && contentFormat === "document" ? "4:5" : "1:1";
     console.log(`[generate-slide-images] mode=${isBgOnly ? "BACKGROUND-ONLY" : "FULL-DESIGN"}, slideIndex=${slideIndex}, platform=${platform}, contentFormat=${contentFormat}, backgroundOnly=${backgroundOnly}`);
 
     // ══════ STYLE GALLERY MODE ══════
@@ -501,7 +506,7 @@ serve(async (req) => {
         : buildPrompt(slide, slideIndex || 0, totalSlides || 1, null, undefined, undefined, contentFormat, platform, null, null, galleryStyle.name, language, null, requestAllSlides, contentStyle);
       contentParts.push({ type: "text", text: prompt });
 
-      const result = await generateImage(contentParts);
+      const result = (await generateImage(contentParts, proporcaoFinal))?.imagem ?? null;
 
       if (!result) {
         return new Response(JSON.stringify({
@@ -974,8 +979,13 @@ ${brandColorHint}
     // Fallback to Lovable Gateway (skips inference.sh which already failed)
     let fallbackImageResult: string | null = null;
     if (!base64Image) {
-      fallbackImageResult = await generateImage(contentParts);
-      if (fallbackImageResult) origemImagem = "lovable-gateway/gemini-3-pro";
+      const reserva = await generateImage(contentParts, proporcaoFinal);
+      fallbackImageResult = reserva?.imagem ?? null;
+      if (reserva) {
+        origemImagem = reserva.origem;
+        // Reserva em uso = OpenRouter fora (quase sempre falta de saldo). A peça sai, mas com texto pior.
+        console.error(`[generate-slide-images] RESERVA EM USO (${reserva.origem}): conferir o saldo do OpenRouter`);
+      }
     }
 
     if (!base64Image && !fallbackImageResult) {
@@ -1035,7 +1045,7 @@ ${brandColorHint}
         templateSetId, templateSetName, categoryId: resolvedCategoryId,
         referencesUsedCount: referenceImageUrls.length, referenceExampleIds,
         fallbackLevel: fallbackLabels[fallbackLevel],
-        image_model: isBgOnly ? "lovable-gateway/gemini-3-pro" : "inference-sh/hybrid(gpt-image-2|nanobanana-pro)",
+        image_model: origemImagem ?? "desconhecido",
         image_generation_ms: Date.now() - t0,
         generated_at: new Date().toISOString(),
         backgroundOnly: isBgOnly,
@@ -1125,7 +1135,7 @@ async function tryGoogleAIDirect(
 
 // ══════ GENERATE IMAGE (fallback — skips inference.sh, goes to Google AI or Lovable) ══════
 
-async function generateImage(contentParts: any[]): Promise<string | null> {
+async function generateImage(contentParts: any[], aspectRatio = "1:1"): Promise<{ imagem: string; origem: string } | null> {
   // REGRA_FOTO_REAL também aqui: é o caminho da galeria de estilos e do fallback (ver _shared/regra-foto-real.ts).
   const promptText = contentParts.filter((p: any) => p.type === "text").map((p: any) => p.text).join("\n") + "\n\n" + REGRA_FOTO_REAL;
   const refImages = contentParts.filter((p: any) => p.type === "image_url").map((p: any) => p.image_url?.url).filter(Boolean);
@@ -1134,10 +1144,10 @@ async function generateImage(contentParts: any[]): Promise<string | null> {
   const googleKey = Deno.env.get("GOOGLE_AI_API_KEY");
   if (googleKey) {
     console.log("[generate-slide-images] generateImage: trying Google AI Studio direct (shared key)");
-    const result = await tryGoogleAIDirect(googleKey, promptText, refImages, "1:1");
+    const result = await tryGoogleAIDirect(googleKey, promptText, refImages, aspectRatio);
     if (result) {
       console.log("[generate-slide-images] generateImage: Google AI Studio succeeded");
-      return result;
+      return { imagem: result, origem: "google-direct/shared-key" };
     }
     console.warn("[generate-slide-images] generateImage: Google AI returned no image, trying Lovable Gateway");
   }
@@ -1153,7 +1163,7 @@ async function generateImage(contentParts: any[]): Promise<string | null> {
     if (retry > 0) await new Promise(r => setTimeout(r, 3000));
 
     try {
-      const messageContent: any[] = [{ type: "text", text: promptText }];
+      const messageContent: any[] = [{ type: "text", text: `${promptText}\n\nASPECT RATIO: ${aspectRatio}.` }];
       for (const imgUrl of refImages.slice(0, 3)) {
         messageContent.push({ type: "image_url", image_url: { url: imgUrl } });
       }
@@ -1171,6 +1181,8 @@ async function generateImage(contentParts: any[]): Promise<string | null> {
           model: "google/gemini-2.5-flash-image",
           messages: [{ role: "user", content: messageContent }],
           modalities: ["image", "text"],
+          // Sem isto o story saía em 896x1152: com imagem de referência, o modelo copia a proporção dela.
+          image_config: { aspect_ratio: aspectRatio },
         }),
       });
 
@@ -1193,7 +1205,7 @@ async function generateImage(contentParts: any[]): Promise<string | null> {
 
       if (imageResult) {
         console.log(`[generate-slide-images] Lovable fallback returned image`);
-        return imageResult;
+        return { imagem: imageResult, origem: "lovable-gateway/gemini-2-5-flash-image" };
       }
 
       console.warn("[generate-slide-images] Lovable fallback returned no image");

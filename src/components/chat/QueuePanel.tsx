@@ -34,7 +34,7 @@ export default function QueuePanel({ open, onClose, jobs, onCancel, onRemove, on
         onClick={onClose}
       />
       <aside
-        className={`fixed top-0 right-0 z-50 h-[100dvh] w-[min(360px,90vw)] bg-background border-l border-border shadow-2xl flex flex-col transition-transform duration-300 ${open ? "translate-x-0" : "translate-x-full"}`}
+        className={`fixed top-0 right-0 z-50 h-[100dvh] w-[min(360px,90vw)] bg-background border-l border-border shadow-2xl flex flex-col transition-[transform,visibility] duration-300 ${open ? "translate-x-0 visible" : "translate-x-full invisible"}`}
         aria-hidden={!open}
       >
         <header className="flex items-center gap-2 px-4 py-3 border-b border-border shrink-0">
