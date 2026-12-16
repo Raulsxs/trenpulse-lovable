@@ -23,7 +23,7 @@ export function useBrands() {
   });
 }
 
-export function useCreateBrand() {
+export function useCreateBrand({ silencioso = false }: { silencioso?: boolean } = {}) {
   const queryClient = useQueryClient();
   
   return useMutation({
@@ -73,10 +73,10 @@ export function useCreateBrand() {
       
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['brands'] });
-      toast.success('Marca criada com sucesso!');
+      if (!silencioso) toast.success('Marca criada com sucesso!');
     },
     onError: (error) => {
-      toast.error('Erro ao criar marca: ' + error.message);
+      if (!silencioso) toast.error('Erro ao criar marca: ' + error.message);
     }
   });
 }

@@ -2,6 +2,7 @@ import { temaDeFrase } from "./frase.ts";
 import { avisoDeValidade, instanteSP, legendaAcimaDoLimite, legendaQueSai, linhaDaConexao, linhaDoRecorrente, motivoDaFalha, patchDeLegenda, precisaReconectar, recusaPorContaVencida, redesDaPeca } from "./publicacao.ts";
 import { acharMarca, linhaDaMarca, recusaDeMarca } from "./marca-pedida.ts";
 import { limparImagem } from "./sem-metadado.ts";
+import { referenciasParaGerar } from "./referencias-marca.ts";
 // agent-tools.ts — catálogo de ferramentas do orquestrador agêntico (ai-agent).
 // Cada tool é um WRAPPER sobre uma edge function que JÁ existe (ai-chat via intent_hint,
 // publish-postforme, connect-social, scrape-trends) — o agente COMPÕE, não reimplementa.
@@ -1158,8 +1159,8 @@ Responda SOMENTE JSON: {"caption":"a legenda completa","hashtags":["#..."]}`;
         || (slides.find((s: any, j: number) => j !== idx && s.background_image_url) || {}).background_image_url || null;
       let brandRefs: string[] = [];
       if (content.brand_id) {
-        const { data: refs } = await ctx.userClient.from("brand_examples").select("image_url").eq("brand_id", content.brand_id).eq("purpose", "reference").limit(4);
-        brandRefs = (refs || []).map((r: any) => r.image_url).filter(Boolean);
+        const { data: refs } = await ctx.userClient.from("brand_examples").select("image_url, type, content_type, created_at").eq("brand_id", content.brand_id).eq("purpose", "reference").order("created_at", { ascending: false }).limit(40);
+        brandRefs = referenciasParaGerar(refs as any, "carousel", 4);
       }
       const refImgs = [anchorUrl, ...brandRefs].filter(Boolean).slice(0, 6);
       const prompt = `Você refaz UM slide de um carrossel fazendo uma EDIÇÃO PONTUAL — mexa SÓ no que o ajuste pede, preserve o resto.

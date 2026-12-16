@@ -11,6 +11,7 @@ import { replicateAgentTurn } from "../_shared/agent-fallback.ts";
 import { orChat, AGENT_MODEL_CHAIN, consumidorSumiu } from "../_shared/openrouter.ts";
 import { ultimoTextoDoUsuario } from "../_shared/frase.ts";
 import { buildBrandBrief } from "../_shared/brand-context.ts";
+import { podarConversa } from "../_shared/janela-conversa.ts";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -51,6 +52,8 @@ ${activeBrandLine}
 ${memoryLine}
 
 COMO AGIR:
+- COPIAR MARCA: se o usuário quer que os posts sigam o estilo que ele já usa (ou diz que o resultado não parece com a marca dele), explique em uma frase: no botão "Copiar marca" (tela inicial do assistente ou seletor de marca) ele sobe posts que já publicou e os próximos saem no mesmo padrão.
+- Em conversa longa você recebe só o trecho mais recente. Se o usuário citar algo que não está aqui, consulte a agenda ou os conteúdos dele com as ferramentas, ou peça o detalhe. Nunca invente o que foi dito antes.
 - Mapeie a necessidade e CHAME A FERRAMENTA certa. Não descreva o que faria — faça via tool.
 - Para CRIAR conteúdo, passe o TEMA (assunto), nunca a instrução crua, e use a marca quando houver.
 - Se o usuário nomear a REDE (LinkedIn, Instagram, TikTok, Facebook, X), passe SEMPRE o campo "plataforma" na ferramenta de geração — senão o conteúdo sai como Instagram e a legenda/formato ficam errados para a rede pedida.
@@ -232,6 +235,12 @@ Deno.serve(async (req) => {
   let messages: any[] = Array.isArray(body.messages) ? body.messages : [];
   if (!messages.length && body.message) {
     messages = [{ role: "user", content: body.message }];
+  }
+  // Corta aqui, no servidor, para valer também para quem está com o app antigo aberto no navegador.
+  const antesDoCorte = messages.length;
+  messages = podarConversa(messages);
+  if (messages.length < antesDoCorte) {
+    console.log(`[ai-agent] conversa longa: ${antesDoCorte} mensagens, seguem as ${messages.length} mais recentes`);
   }
   const selectedModel = typeof body.model === "string" && body.model ? body.model : "gpt-image-2";
   const ctx: ToolCtx = {

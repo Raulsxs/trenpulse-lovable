@@ -2,6 +2,7 @@ import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 import { fetchAI } from "../_shared/ai-gateway.ts";
 import { buildBrandContext, brandTextLimits } from "../_shared/brand-context.ts";
+import { referenciasParaGerar } from "../_shared/referencias-marca.ts";
 import { parseLlmJson } from "../_shared/llm-json.ts";
 import { clampSlides, normalizeHashtags, enforceTweetLimit, truncateToChars } from "../_shared/content-validators.ts";
 import { orChat, AGENT_MODEL_CHAIN, modeloEfetivo } from "../_shared/openrouter.ts";
@@ -878,8 +879,9 @@ Mensagem: "${message}"`;
               console.log(`[ai-chat] from_scratch — pulando imagens de referência`);
             } else {
               const { data: refs } = await svc.from("brand_examples")
-                .select("image_url").eq("brand_id", requestBrandId).eq("purpose", "reference").limit(6);
-              if (refs?.length) referenceImageUrls = refs.map((r: any) => r.image_url).filter((u: string) => typeof u === "string" && u.startsWith(supabaseUrl)); // idem: referência do projeto antigo não carrega
+                .select("image_url, type, content_type, created_at").eq("brand_id", requestBrandId).eq("purpose", "reference")
+                .order("created_at", { ascending: false }).limit(40);
+              if (refs?.length) referenceImageUrls = referenciasParaGerar(refs.filter((r: any) => r.image_url?.startsWith(supabaseUrl)), format).filter((u: string) => typeof u === "string" && u.startsWith(supabaseUrl)); // idem: referência do projeto antigo não carrega
             }
           }
         }
@@ -1012,6 +1014,7 @@ As imagens em anexo são exemplos REAIS do estilo desta marca. COPIE EXATAMENTE 
 - Layout, composição e proporções
 - Mockups, cards, formas decorativas e estilo geral
 
+O que é ASSUNTO das referências não é estilo: troque fotos, ilustrações, ícones e números de página por algo do TEMA acima.
 NÃO copie textos das referências (categorias, hashtags, datas, rodapés, nomes de programas). O texto da imagem é SOMENTE o do TEMA acima.
 
 `
@@ -1403,8 +1406,9 @@ Responda APENAS em JSON:
               console.log(`[ai-chat] from_scratch — pulando imagens de referência`);
             } else {
               const { data: refs } = await svc.from("brand_examples")
-                .select("image_url").eq("brand_id", requestBrandId).eq("purpose", "reference").limit(6);
-              if (refs?.length) referenceImageUrls = refs.map((r: any) => r.image_url).filter((u: string) => typeof u === "string" && u.startsWith(supabaseUrl)); // idem: referência do projeto antigo não carrega
+                .select("image_url, type, content_type, created_at").eq("brand_id", requestBrandId).eq("purpose", "reference")
+                .order("created_at", { ascending: false }).limit(40);
+              if (refs?.length) referenceImageUrls = referenciasParaGerar(refs.filter((r: any) => r.image_url?.startsWith(supabaseUrl)), "carousel").filter((u: string) => typeof u === "string" && u.startsWith(supabaseUrl)); // idem: referência do projeto antigo não carrega
             }
           }
         }

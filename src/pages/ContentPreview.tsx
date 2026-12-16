@@ -1,7 +1,8 @@
 import { useState, useEffect, useRef, useCallback } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import DashboardLayout from "@/components/layout/DashboardLayout";
-import { normalizeSlides, buildContentDraftKey, getSlideRenderMode, clearDraft } from "@/lib/slideUtils";
+import { normalizeSlides, buildContentDraftKey, getSlideRenderMode, clearDraft, isVideoUrl, nomeDoFormato, slidesDaArtePronta } from "@/lib/slideUtils";
+import MediaThumb from "@/components/content/MediaThumb";
 import { useDraft } from "@/hooks/useDraft";
 import { useUnsavedChangesGuard } from "@/hooks/useUnsavedChangesGuard";
 import DraftRestoreModal from "@/components/content/DraftRestoreModal";
@@ -34,7 +35,7 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { Checkbox } from "@/components/ui/checkbox";
 import { useConnectedAccounts } from "@/hooks/useConnectedAccounts";
 import { PLATFORMS } from "@/components/profile/SocialConnections";
-import { ChevronDown } from "lucide-react";
+import { ChevronDown, ChevronLeft, ChevronRight } from "lucide-react";
 import {
   ArrowLeft,
   Check,
@@ -212,6 +213,10 @@ const ContentPreview = () => {
   const initialFetchDone = useRef(false);
   const skipDraftAutoSave = useRef(false);
   const isHydratingFromDb = useRef(false);
+  // Arte pronta: `slides` vazio no banco, mídia só em image_urls. Os slides da tela são montados na
+  // memória e NUNCA são gravados (ver slidesDaArtePronta). Ref para o salvamento, state para a tela.
+  const artePronta = useRef(false);
+  const [ehArtePronta, setEhArtePronta] = useState(false);
   const dbSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // Reset selected block when changing slides
@@ -219,7 +224,7 @@ const ContentPreview = () => {
 
   // Auto-save draft when slides change (but skip during silent refetch)
   useEffect(() => {
-    if (!content || slides.length === 0) return;
+    if (!content || slides.length === 0 || artePronta.current) return;
     if (skipDraftAutoSave.current) {
       skipDraftAutoSave.current = false;
       return;
@@ -265,7 +270,10 @@ const ContentPreview = () => {
       setEditHashtags((gc.hashtags || []).join(" "));
       // Normalize slides: image_url is the single source of truth
       const rawSlides = (data.slides as unknown) as Slide[];
-      const normalized = normalizeSlides(rawSlides);
+      const daArte = slidesDaArtePronta(rawSlides, data.image_urls) as Slide[];
+      artePronta.current = daArte.length > 0;
+      setEhArtePronta(daArte.length > 0);
+      const normalized = normalizeSlides(daArte.length > 0 ? daArte : rawSlides);
       
       // Skip auto-save when updating from DB to prevent re-saving stale data
       if (silent) skipDraftAutoSave.current = true;
@@ -297,7 +305,7 @@ const ContentPreview = () => {
   }, [fetchContent]);
 
   const persistSlidesToDatabase = useCallback(async (slidesToSave: Slide[]) => {
-    if (!id) return;
+    if (!id || artePronta.current) return;
     await supabase
       .from("generated_contents")
       .update({ slides: JSON.parse(JSON.stringify(slidesToSave)) })
@@ -1100,7 +1108,7 @@ const ContentPreview = () => {
               Editor de Conteúdo
             </h1>
             <p className="text-muted-foreground">
-              Personalize seu conteúdo antes de baixar
+              {ehArtePronta ? "Confira, ajuste a legenda e publique" : "Personalize seu conteúdo antes de baixar"}
             </p>
           </div>
           <div className="flex items-center gap-2">
@@ -1108,7 +1116,7 @@ const ContentPreview = () => {
               <Badge variant="outline" className="text-sm">LinkedIn</Badge>
             )}
             <Badge variant="secondary" className="text-sm">
-              {content.content_type === "carousel" ? "Carrossel" : content.content_type === "story" ? "Story" : content.content_type === "article" ? "Artigo" : "Post"}
+              {nomeDoFormato(content.content_type)}
             </Badge>
           </div>
         </div>
@@ -1116,7 +1124,7 @@ const ContentPreview = () => {
         {/* Content Info */}
         <Card className="shadow-card border-border/50 bg-gradient-to-r from-primary/5 to-accent/5">
           <CardContent className="p-4">
-            <div className="flex items-start justify-between gap-4">
+            <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4">
               <div className="flex-1">
                 <p className="font-medium text-foreground">{content.title}</p>
                 <p className="text-sm text-muted-foreground mt-1 line-clamp-1">{content.caption}</p>
@@ -1126,7 +1134,8 @@ const ContentPreview = () => {
                   </Badge>
                 )}
               </div>
-              <div className="flex items-center gap-2">
+              {/* Arte pronta já é a peça final: gerar fundo por cima gastaria crédito à toa. */}
+              {!ehArtePronta && <div className="flex flex-wrap items-center gap-2">
                 <Button
                   variant="outline"
                   size="sm"
@@ -1155,7 +1164,7 @@ const ContentPreview = () => {
                     Salvar como Template
                   </Button>
                 )}
-              </div>
+              </div>}
             </div>
           </CardContent>
         </Card>
@@ -1227,10 +1236,11 @@ const ContentPreview = () => {
                 if (isLinkedIn) {
                   // LinkedIn feed card mockup — realistic post appearance
                   const isDocOrCarousel = content.content_type === "document" || content.content_type === "carousel";
-                  const imageAspect = isDocOrCarousel ? "4/5" : "1200/627";
+                  // Post do LinkedIn sai em 1:1 (ver getContentDimensions); 1200/627 cortava a arte.
+                  const imageAspect = isDocOrCarousel ? "4/5" : "1/1";
                   return (
                     <div className="flex justify-center">
-                      <div className="relative mx-auto" style={{ width: previewWidth }}>
+                      <div className="relative mx-auto" style={{ width: previewWidth, maxWidth: "100%" }}>
                         <div className="rounded-xl border border-border bg-card shadow-lg overflow-hidden">
                           {/* LinkedIn post header — profile info */}
                           <div className="flex items-center gap-2.5 px-3.5 py-3 bg-card">
@@ -1287,7 +1297,7 @@ const ContentPreview = () => {
                 if (isStoryContent) {
                   return (
                     <div className="flex justify-center">
-                      <div className="relative mx-auto" style={{ width: previewWidth }}>
+                      <div className="relative mx-auto" style={{ width: previewWidth, maxWidth: "100%" }}>
                         <div className="rounded-2xl border border-border bg-black shadow-lg overflow-hidden">
                           {/* Story top bar */}
                           <div className="absolute top-0 left-0 right-0 z-10 p-3 bg-gradient-to-b from-black/50 to-transparent">
@@ -1315,7 +1325,7 @@ const ContentPreview = () => {
                 // Instagram feed post mockup
                 return (
                   <div className="flex justify-center">
-                    <div className="relative mx-auto" style={{ width: previewWidth }}>
+                    <div className="relative mx-auto" style={{ width: previewWidth, maxWidth: "100%" }}>
                       <div className="rounded-xl border border-border bg-card shadow-lg overflow-hidden">
                         {/* Instagram header */}
                         <div className="flex items-center gap-2.5 px-3 py-2.5 bg-card">
@@ -1367,6 +1377,20 @@ const ContentPreview = () => {
                 );
               };
 
+              // Arte pronta ou vídeo: mostra o arquivo inteiro, no formato em que ele veio.
+              const midiaPronta = (currentSlideData as Slide).image_url || (content.image_urls as string[])?.[currentSlide];
+              if (midiaPronta && (ehArtePronta || isVideoUrl(midiaPronta))) {
+                return renderFrame(
+                  <MediaThumb
+                    src={midiaPronta}
+                    alt={content.title}
+                    fit="contain"
+                    controls={isVideoUrl(midiaPronta)}
+                    className="bg-muted"
+                  />
+                );
+              }
+
               // Priority 0: LinkedIn Document — use PDF-style renderer ONLY if no AI image
               const isLinkedInDoc = isLinkedIn && content.content_type === "document";
               const scaleRatio = contentWidth / previewDims.width;
@@ -1402,7 +1426,7 @@ const ContentPreview = () => {
               const fullDesignImageUrl = currentSlideData.background_image_url || currentSlideData.image_url || (content.image_urls as string[])?.[currentSlide];
               if (isFullDesign && fullDesignImageUrl) {
                 return renderFrame(
-                  <div className="relative" style={{ width: contentWidth, aspectRatio: `${previewDims.width}/${previewDims.height}` }}>
+                  <div className="relative" style={{ width: "100%", aspectRatio: `${previewDims.width}/${previewDims.height}` }}>
                     <img
                       src={fullDesignImageUrl}
                       alt=""
@@ -1492,6 +1516,19 @@ const ContentPreview = () => {
               );
             })()}
 
+            {ehArtePronta && slides.length > 1 && (
+              <div className="flex items-center justify-center gap-3">
+                <Button variant="outline" size="icon" aria-label="Imagem anterior" disabled={currentSlide === 0} onClick={() => setCurrentSlide(currentSlide - 1)}>
+                  <ChevronLeft className="w-4 h-4" />
+                </Button>
+                <span className="text-sm text-muted-foreground tabular-nums">{currentSlide + 1} de {slides.length}</span>
+                <Button variant="outline" size="icon" aria-label="Próxima imagem" disabled={currentSlide >= slides.length - 1} onClick={() => setCurrentSlide(currentSlide + 1)}>
+                  <ChevronRight className="w-4 h-4" />
+                </Button>
+              </div>
+            )}
+
+            {!ehArtePronta && <>
             {/* Upload / Replace image button */}
             <div className="flex items-center justify-center gap-2">
               <Button
@@ -1553,15 +1590,16 @@ const ContentPreview = () => {
                 />
               );
             })()}
+            </>}
           </div>
 
           {/* Right Column - Editor */}
           <div className="lg:col-span-7 space-y-4">
             <h2 className="text-lg font-heading font-semibold text-foreground">
-              Editar Slides
+              {ehArtePronta ? "Legenda" : "Editar Slides"}
             </h2>
 
-            <SlideEditor
+            {!ehArtePronta && <SlideEditor
               slides={slides}
               currentSlide={currentSlide}
               editingSlide={editingSlide}
@@ -1573,7 +1611,7 @@ const ContentPreview = () => {
               onSetStockImage={handleSetStockImage}
               onDeleteSlide={handleDeleteSlide}
               generatingPreview={generatingPreview}
-            />
+            />}
 
             {/* Drag hint — show when slide has editable overlay */}
             {slides[currentSlide]?.background_image_url && (slides[currentSlide]?.render_mode as string) !== "ai_full_design" && (
@@ -1664,7 +1702,7 @@ const ContentPreview = () => {
             </Card>
 
             {/* Debug Panel */}
-            <GenerationDebugPanel metadata={content.generation_metadata || null} />
+            {!ehArtePronta && <GenerationDebugPanel metadata={content.generation_metadata || null} />}
           </div>
         </div>
 
@@ -1695,7 +1733,7 @@ const ContentPreview = () => {
 
               {/* Secondary actions */}
               <div className="flex gap-2">
-                <Button
+                {!ehArtePronta && <Button
                   variant="outline"
                   size="sm"
                   className="gap-1.5 flex-1"
@@ -1703,7 +1741,7 @@ const ContentPreview = () => {
                 >
                   <RefreshCw className="w-4 h-4" />
                   Regenerar Tudo
-                </Button>
+                </Button>}
                 <Button
                   variant="outline"
                   size="sm"
@@ -1726,8 +1764,15 @@ const ContentPreview = () => {
             </>
           )}
 
-          {content.status === "approved" && (
+          {/* Falhou ao publicar: sem este caso a tela não oferecia nenhuma ação para tentar de novo. */}
+          {(content.status === "approved" || content.status === "failed") && (
             <>
+              {content.status === "failed" && (
+                <Badge className="bg-destructive/15 text-destructive border-destructive/30 px-3 py-2 text-sm self-center">
+                  <X className="w-4 h-4 mr-1.5" />
+                  Não foi publicado
+                </Badge>
+              )}
               {slides.length > 0 && publishNowButton}
               <Button className="gap-2" variant="outline" onClick={handleGoToDownload}>
                 <Download className="w-4 h-4" />

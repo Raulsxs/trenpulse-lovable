@@ -2,6 +2,7 @@ import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 import { fetchVisionJson } from "../_shared/ai-gateway.ts";
 import { parseLlmJson } from "../_shared/llm-json.ts";
+import { exemplosParaAnalisar } from "../_shared/referencias-marca.ts";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -28,9 +29,9 @@ serve(async (req) => {
       { global: { headers: { Authorization: authHeader } } }
     );
 
-    const token = authHeader.replace("Bearer ", "");
-    const { data: claimsData, error: claimsError } = await supabase.auth.getClaims(token);
-    if (claimsError || !claimsData?.claims) {
+    // getUser, nunca getClaims: regra do projeto (getClaims já devolveu o usuário errado).
+    const { data: { user }, error: userError } = await supabase.auth.getUser();
+    if (userError || !user) {
       return new Response(JSON.stringify({ error: "Invalid token" }), {
         status: 401, headers: { ...corsHeaders, "Content-Type": "application/json" },
       });
@@ -58,12 +59,16 @@ serve(async (req) => {
       });
     }
 
-    // Fetch examples (up to 12 images for multimodal)
-    const { data: examples } = await supabase
+    // Foto pessoal (purpose "background") é fundo, não estilo: só entra se a marca não tiver mais nada.
+    const { data: todos } = await supabase
       .from("brand_examples")
-      .select("image_url, description, content_type, type, subtype")
+      .select("image_url, description, content_type, type, subtype, purpose, created_at")
       .eq("brand_id", brandId)
-      .limit(12);
+      .order("created_at", { ascending: false })
+      .limit(60);
+    const deEstilo = (todos || []).filter((e: any) => e.purpose !== "background");
+    // 10 é o teto de imagens do fetchVisionJson.
+    const examples = exemplosParaAnalisar<any>(deEstilo.length ? deEstilo : todos, 10);
 
     if (!examples || examples.length === 0) {
       return new Response(JSON.stringify({ error: "No brand examples found. Upload at least 1 example image." }), {
@@ -80,7 +85,7 @@ serve(async (req) => {
     //  Replicate Gemini via fetchVisionJson. O throw aqui quebrava a criação de marca com 500.)
 
     // Build examples metadata summary
-    const examplesSummary = examples.map((ex, i) => 
+    const examplesSummary = examples.map((ex: any, i: number) => 
       `Image ${i + 1}: type=${ex.type || ex.content_type || "post"}, subtype=${ex.subtype || "none"}, description="${ex.description || "none"}"`
     ).join("\n");
 
@@ -102,13 +107,21 @@ BRAND METADATA:
 EXAMPLES METADATA:
 ${examplesSummary}
 
+GOAL: another model will receive your analysis plus these images and must create NEW posts that look like
+they came from the same designer. Describe this brand, not a generic template.
+
 ANALYSIS INSTRUCTIONS:
 1. Look ONLY at what appears in the actual images. Do NOT invent or hallucinate elements.
-2. Identify recurring visual patterns: shapes, wave positions, card styles, color distribution, typography weight/size, logo placement.
-3. Group findings by format (post, story, carousel) based on the type metadata.
-4. For each format, recommend which templates best match: wave_cover, wave_text_card, wave_bullets, wave_closing, story_cover, story_tip, generic_free.
-5. Extract exact colors seen (confirm against provided palette).
-6. Note text placement zones, safe margins, and composition patterns.
+2. COMPARE the images with each other. What repeats in most of them is the brand signature
+   ("elementos_fixos"): background, header or page marker, footer, logo position, recurring shapes, card
+   and icon style, title highlight. Give position and approximate size ("faixa azul-escura de borda a
+   borda no rodapé, cerca de 4% da altura").
+3. What changes from post to post is the SUBJECT, not the style ("elementos_do_assunto"): photos, specific
+   illustrations, page numbers, texts. List what is visible so that nobody copies it by mistake.
+   With a single image you cannot compare: then put photos, people, numbers and texts here.
+4. Extract exact colors from the images. If they disagree with the palette in the metadata, trust the images.
+5. "text_limits": measure how much text these posts really carry, by format. Do not repeat the sample numbers.
+6. "background_style" and margins: what you see, by format. Format without examples: infer from the others.
 7. TIPOGRAFIA (detected_fonts): o campo "Fonts" do metadata acima é o DEFAULT DO FORMULÁRIO na
    maioria das marcas (Inter/Inter), não uma escolha do usuário — trate-o como palpite, não como
    verdade. Olhe os desenhos das letras nas imagens e diga qual fonte você reconhece. Se não der pra
@@ -117,7 +130,7 @@ ANALYSIS INSTRUCTIONS:
 
 Return this EXACT JSON structure:
 {
-  "style_preset": "<short_unique_id like 'medical_wave_minimal', 'navy_editorial', etc.>",
+  "style_preset": "<short_unique_id that describes THIS brand, e.g. 'navy_editorial'>",
   "confidence": "${confidence}",
   "brand_tokens": {
     "palette_roles": {
@@ -149,9 +162,7 @@ Return this EXACT JSON structure:
   },
   "formats": {
     "post": {
-      "recommended_templates": ["wave_cover", "wave_text_card"],
       "layout_rules": {
-        "wave_height_pct": 20,
         "footer_height_px": 140,
         "safe_margin_px": 96,
         "background_style": "solid|gradient|image"
@@ -162,7 +173,6 @@ Return this EXACT JSON structure:
       }
     },
     "story": {
-      "recommended_templates": ["story_cover", "story_tip"],
       "layout_rules": {
         "safe_top_px": 220,
         "safe_bottom_px": 260,
@@ -175,7 +185,6 @@ Return this EXACT JSON structure:
       }
     },
     "carousel": {
-      "recommended_templates": ["wave_cover", "wave_text_card", "wave_bullets", "wave_closing"],
       "slide_roles": ["cover", "context", "insight", "insight", "closing"],
       "text_limits": {
         "headline_chars": [35, 60],
@@ -187,20 +196,21 @@ Return this EXACT JSON structure:
   "visual_patterns": [
     "describe each distinct visual pattern you observe, one per line"
   ],
+  "elementos_fixos": ["<pt-BR: what repeats in every post, with position and size>"],
+  "elementos_do_assunto": ["<pt-BR: what belongs to the subject of those posts and must not be copied>"],
   "do_summary": ["summarize positive rules based on examples + brand rules"],
   "dont_summary": ["summarize negative rules based on examples + brand rules"]
 }
 
-IMPORTANTE — idioma: os campos "visual_patterns", "do_summary" e "dont_summary" são EXIBIDOS AO
-USUÁRIO na tela da marca ("O que a IA entendeu da sua marca"). Escreva esses três campos em
+IMPORTANTE — idioma: os campos "visual_patterns", "elementos_fixos", "elementos_do_assunto", "do_summary" e
+"dont_summary" são EXIBIDOS AO USUÁRIO ("O que a IA entendeu da sua marca"). Escreva esses campos em
 PORTUGUÊS DO BRASIL, em frases curtas e concretas que um leigo entenda ("fundo branco com bastante
 respiro", não "minimalist aesthetic with ample white space"). Os demais campos são internos e
 seguem em inglês.`
       }
     ];
 
-    // Add each example image as a URL reference (limit to 6 for API constraints)
-    const imagesToSend = examples.slice(0, 6);
+    const imagesToSend = examples;
     for (const example of imagesToSend) {
       contentParts.push({
         type: "image_url",
@@ -232,6 +242,11 @@ seguem em inglês.`
     if (!styleGuide) {
       console.error("[analyze-brand-examples] Could not parse JSON from:", rawContent.substring(0, 500));
       throw new Error("Failed to parse style guide from AI response");
+    }
+    // O gerador antigo (generate-content) escolhe template por esta lista e, sem ela, cai nos templates de
+    // onda, que não são da marca. "generic_free" é o neutro dele.
+    for (const f of Object.values(styleGuide.formats || {}) as any[]) {
+      if (f && typeof f === "object") f.recommended_templates = ["generic_free"];
     }
     console.log(`[analyze-brand-examples] Style preset: ${styleGuide.style_preset}, confidence: ${styleGuide.confidence}`);
 
