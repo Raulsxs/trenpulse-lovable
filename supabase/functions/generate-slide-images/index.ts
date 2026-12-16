@@ -1112,7 +1112,7 @@ async function tryGoogleAIDirect(
 
     if (!res.ok) {
       const errText = await res.text();
-      console.warn(`[google-ai-direct] error ${res.status}: ${errText.substring(0, 200)}`);
+      console.warn(`[google-ai-direct] error ${res.status}: ${errText.substring(0, 600)}`);
       return null;
     }
 
