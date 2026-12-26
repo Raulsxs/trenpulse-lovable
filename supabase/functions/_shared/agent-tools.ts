@@ -3,6 +3,7 @@ import { avisoDeValidade, instanteSP, legendaAcimaDoLimite, legendaQueSai, linha
 import { acharMarca, linhaDaMarca, recusaDeMarca } from "./marca-pedida.ts";
 import { limparImagem } from "./sem-metadado.ts";
 import { referenciasParaGerar } from "./referencias-marca.ts";
+import { AGENT_MODEL_CHAIN, orChat } from "./openrouter.ts";
 // agent-tools.ts — catálogo de ferramentas do orquestrador agêntico (ai-agent).
 // Cada tool é um WRAPPER sobre uma edge function que JÁ existe (ai-chat via intent_hint,
 // publish-postforme, connect-social, scrape-trends) — o agente COMPÕE, não reimplementa.
@@ -67,13 +68,57 @@ export function estimateToolCost(name: string, input: any): number {
     case "gerar_carrossel": return 10 * slides * mult;
     case "gerar_carrossel_editorial": return 5 * 5 * mult;
     case "gerar_tweet_card": return 6;
-    case "postar_imagem_com_legenda": return 4; // só legenda (Haiku), usa a imagem do usuário as-is
+    case "postar_imagem_com_legenda": return input?.legenda?.trim?.() ? 0 : 4; // legenda pronta = sem IA, sem cobrança
     case "adaptar_para_rede": return 4; // só legenda (Haiku), reaproveita imagem já gerada
     case "editar_legenda": return 2; // só texto, não regenera imagem
     case "gerar_video": return Math.min(15, Math.max(3, input?.duracao || 5)) * 9; // ~$0.05/s × margem 3x
     default: return 0;
   }
 }
+
+/**
+ * Texto curto por IA dentro de uma ferramenta: mesma cascata do agente (OpenRouter → Google) e só no fim
+ * a Anthropic direta. POR QUÊ (2026-12-26): as 4 ferramentas chamavam só a Anthropic direta; a chamada
+ * falhou e o erro do provedor ("credit balance is too low") ia cru para o agente, que respondeu
+ * "Saldo insuficiente" a um cliente com 389 créditos. O motivo real fica no log, nunca na resposta.
+ * Devolve null quando nenhum provedor respondeu.
+ */
+async function textoPorIA(ctx: ToolCtx, acao: string, prompt: string, img?: string | null, opts: { sonnet?: boolean; maxTokens?: number } = {}): Promise<string | null> {
+  const content: any[] = [{ type: "text", text: prompt }];
+  if (img) content.push({ type: "image", source: { type: "url", url: img } });
+  const maxTokens = opts.maxTokens ?? 1200;
+  const junta = (blocos: any[]) => (blocos || []).filter((b: any) => b.type === "text").map((b: any) => b.text).join("\n").trim();
+  try {
+    const r = await orChat({
+      system: "", messages: [{ role: "user", content }], maxTokens,
+      modelChain: opts.sonnet ? ["anthropic/claude-sonnet-4.6", ...AGENT_MODEL_CHAIN] : AGENT_MODEL_CHAIN,
+      telemetry: { userId: ctx.userId, action: acao },
+    });
+    const t = junta(r.content);
+    if (t) return t;
+    console.warn(`[agent-tools] ${acao}: OpenRouter devolveu texto vazio, tentando Anthropic direta`);
+  } catch (e: any) {
+    console.warn(`[agent-tools] ${acao}: cascata falhou (${String(e?.message || e).slice(0, 200)}), tentando Anthropic direta`);
+  }
+  const corte = new AbortController();
+  const relogio = setTimeout(() => corte.abort(), 35000);
+  try {
+    const r = await fetch("https://api.anthropic.com/v1/messages", {
+      method: "POST",
+      headers: { "x-api-key": ctx.anthropicKey, "anthropic-version": "2023-06-01", "content-type": "application/json" },
+      body: JSON.stringify({ model: opts.sonnet ? "claude-sonnet-4-6" : "claude-haiku-4-5", max_tokens: maxTokens, messages: [{ role: "user", content }] }),
+      signal: corte.signal,
+    });
+    const d = await r.json();
+    if (r.ok) return junta(d.content) || null;
+    console.error(`[agent-tools] ${acao}: Anthropic direta falhou HTTP ${r.status}: ${String(d?.error?.message || "").slice(0, 200)}`);
+  } catch (e: any) {
+    console.error(`[agent-tools] ${acao}: Anthropic direta falhou: ${e?.message || e}`);
+  } finally { clearTimeout(relogio); }
+  return null;
+}
+
+const FALHA_NOSSA = "Falha temporária do nosso serviço de texto. NÃO é falta de créditos do usuário e nada foi cobrado: não diga que o saldo é insuficiente nem peça recarga.";
 
 // ─────────────────────────── Schemas (formato Anthropic tools) ───────────────────────────
 // Descrições PRESCRITIVAS ("chame quando…") — Haiku é conservador; isso melhora o should-call.
@@ -145,6 +190,7 @@ export const AGENT_TOOLS = [
       properties: {
         contexto: { type: "string", description: "O que a imagem representa / detalhes pra legenda. Ex.: 'certificado do CS50 de Harvard, curso de IA com Python, 12 projetos' ou 'foto do congresso de cardiologia 2026'." },
         plataforma: { type: "string", enum: ["linkedin", "instagram", "facebook", "x"], description: "Rede alvo. Certificado/conquista costuma ser LinkedIn. Omitir = linkedin." },
+        legenda: { type: "string", description: "Legenda EXATA, quando o usuário já mandou o texto pronto ('com esta legenda', 'legenda exata'). Copie palavra por palavra, com quebras de linha e hashtags. É gravada como veio, sem IA e sem crédito. Omitir = a IA escreve a legenda." },
         brandId: { type: "string" },
       },
       required: ["contexto"],
@@ -805,7 +851,9 @@ export async function dispatchTool(ctx: ToolCtx, name: string, input: any): Prom
       return genResult(await callAiChat(ctx, { message: input.tema, intent_hint: "GENERATE_TWEET_CARD", brandId, imageUrls: tweetImgs.length ? tweetImgs : undefined }), "Tweet card");
     }
     case "postar_imagem_com_legenda": {
-      const COST = 4; // pricing 3x (2026-07-08): só legenda, usa a imagem do usuário
+      // Legenda pronta do usuário vai como veio: sem IA e sem crédito (igual definir_legenda e agendar_arte).
+      const legendaPronta = typeof input.legenda === "string" && input.legenda.trim() ? input.legenda.trim() : "";
+      const COST = legendaPronta ? 0 : 4; // pricing 3x (2026-07-08): só legenda, usa a imagem do usuário
       // Imagem anexada as-is (não regenera). O LLM não conhece a URL — pega de pendingImageUrls.
       const img = (ctx.pendingImageUrls || []).find((u) => typeof u === "string" && u.startsWith("http"));
       if (!img) return { ok: false, content: "Nenhuma imagem anexada nesta mensagem. Peça ao usuário para anexar a imagem (📎) que ele quer postar." };
@@ -815,6 +863,10 @@ export async function dispatchTool(ctx: ToolCtx, name: string, input: any): Prom
       if (balance < COST) return { ok: false, content: `Saldo insuficiente (precisa de ${COST} créditos, você tem ${balance}). Recarregue em Perfil → Créditos.` };
 
       const plataforma = input.plataforma || "linkedin";
+      if (legendaPronta) {
+        const acima = legendaAcimaDoLimite(legendaPronta, [plataforma]);
+        if (acima) return { ok: false, content: `${acima} Nada foi gravado.` };
+      }
       // Tom de voz da marca (best-effort) pra a legenda sair na voz do usuário.
       let voice = "";
       try {
@@ -828,20 +880,19 @@ ${voice}
 Se for um CERTIFICADO/conquista: tom de celebração autêntica (1ª pessoa), o que aprendeu, por que importa, gratidão — sem soar arrogante. Gancho forte na 1ª linha, parágrafos curtos, CTA leve (pergunta pra engajar). ${plataforma === "linkedin" ? "Máx 3000 chars, 3-5 hashtags." : "Máx 2200 chars, 8-12 hashtags."}
 Responda SOMENTE JSON: {"title":"título curto interno","caption":"a legenda completa","hashtags":["#..."]}`;
       let title = "Post com imagem", caption = "", hashtags: string[] = [];
-      try {
-        const r = await fetch("https://api.anthropic.com/v1/messages", {
-          method: "POST",
-          headers: { "x-api-key": ctx.anthropicKey, "anthropic-version": "2023-06-01", "content-type": "application/json" },
-          // Multimodal: o Haiku VÊ a imagem anexada pra ancorar a legenda no que ela mostra.
-          body: JSON.stringify({ model: "claude-haiku-4-5", max_tokens: 1200, messages: [{ role: "user", content: [{ type: "text", text: capPrompt }, { type: "image", source: { type: "url", url: img } }] }] }),
-        });
-        const d = await r.json();
-        if (!r.ok) return { ok: false, content: `Não consegui gerar a legenda agora (${d?.error?.message || r.status}). Tente de novo.` };
-        const raw = (d.content || []).filter((b: any) => b.type === "text").map((b: any) => b.text).join("\n");
-        const m = raw.match(/\{[\s\S]*\}/);
-        if (m) { const p = JSON.parse(m[0]); title = p.title || title; caption = p.caption || ""; hashtags = Array.isArray(p.hashtags) ? p.hashtags : []; }
-        if (!caption) caption = raw.trim();
-      } catch (e: any) { return { ok: false, content: `Erro ao gerar a legenda: ${e?.message || e}` }; }
+      if (legendaPronta) {
+        caption = legendaPronta;
+        title = legendaPronta.split("\n")[0].slice(0, 80);
+      } else {
+        // Multimodal: o modelo VÊ a imagem anexada pra ancorar a legenda no que ela mostra.
+        const raw = await textoPorIA(ctx, "legenda_imagem_usuario", capPrompt, img);
+        if (!raw) return { ok: false, content: `Não consegui gerar a legenda agora. ${FALHA_NOSSA}` };
+        try {
+          const m = raw.match(/\{[\s\S]*\}/);
+          if (m) { const p = JSON.parse(m[0]); title = p.title || title; caption = p.caption || ""; hashtags = Array.isArray(p.hashtags) ? p.hashtags : []; }
+        } catch { /* JSON torto: usa o texto cru abaixo */ }
+        if (!caption) caption = raw;
+      }
 
       // Salva usando a imagem ORIGINAL do usuário (image_urls + slides[0] p/ o preview do card).
       const { data: inserted, error: insErr } = await ctx.userClient.from("generated_contents").insert({
@@ -861,7 +912,7 @@ Responda SOMENTE JSON: {"title":"título curto interno","caption":"a legenda com
       }).select("id").maybeSingle();
       if (insErr || !inserted?.id) return { ok: false, content: `Não consegui salvar o post: ${insErr?.message || "erro"}.` };
 
-      try {
+      if (COST > 0) try {
         const { error: spendErr } = await ctx.userClient.rpc("spend_credits", { p_user: ctx.userId, p_amount: COST, p_generation_id: inserted.id, p_metadata: { action: "post_user_image" } });
         if (spendErr) console.error(`[agent-tools] postar_imagem_com_legenda: spend_credits FALHOU (post entregue sem cobrança) user=${ctx.userId} content=${inserted.id}:`, spendErr.message || spendErr);
       } catch (e: any) {
@@ -870,7 +921,7 @@ Responda SOMENTE JSON: {"title":"título curto interno","caption":"a legenda com
 
       return {
         ok: true,
-        content: `Post pronto com a imagem original + legenda (content_id=${inserted.id}). Pré-visualização pronta. Confirme em 1 frase e ofereça publicar/agendar; não repita a legenda.`,
+        content: `Post pronto com a imagem original + legenda${legendaPronta ? " EXATA do usuário" : ""} (content_id=${inserted.id}). Pré-visualização pronta. Confirme em 1 frase e ofereça publicar/agendar; não repita a legenda.`,
         action_result: { content_id: inserted.id, content_type: "post", platform: plataforma },
       };
     }
@@ -919,20 +970,14 @@ ${voice}
 Gancho forte na 1ª linha, parágrafos curtos, CTA leve. ${plataforma === "linkedin" ? "Tom profissional/educativo. Máx 3000 chars, 3-5 hashtags." : plataforma === "x" ? "Bem curto e direto. Máx 280 chars, 1-2 hashtags." : "Máx 2200 chars, 8-12 hashtags."}
 Responda SOMENTE JSON: {"title":"título curto interno","caption":"a legenda completa","hashtags":["#..."]}`;
       let title = src.title || "Versão adaptada", caption = "", hashtags: string[] = [];
+      // Multimodal: o modelo VÊ a imagem pra a legenda falar do que ela mostra (senão vira filler do nicho — bug: infográfico "softwares travam 80%" virou legenda genérica de "consultoria").
+      const raw = await textoPorIA(ctx, "legenda_adaptada", capPrompt, firstImg);
+      if (!raw) return { ok: false, content: `Não consegui gerar a legenda agora. ${FALHA_NOSSA}` };
       try {
-        const r = await fetch("https://api.anthropic.com/v1/messages", {
-          method: "POST",
-          headers: { "x-api-key": ctx.anthropicKey, "anthropic-version": "2023-06-01", "content-type": "application/json" },
-          // Multimodal: o Haiku VÊ a imagem pra a legenda falar do que ela mostra (senão vira filler do nicho — bug: infográfico "softwares travam 80%" virou legenda genérica de "consultoria").
-          body: JSON.stringify({ model: "claude-haiku-4-5", max_tokens: 1200, messages: [{ role: "user", content: [{ type: "text", text: capPrompt }, { type: "image", source: { type: "url", url: firstImg } }] }] }),
-        });
-        const d = await r.json();
-        if (!r.ok) return { ok: false, content: `Não consegui gerar a legenda agora (${d?.error?.message || r.status}). Tente de novo.` };
-        const raw = (d.content || []).filter((b: any) => b.type === "text").map((b: any) => b.text).join("\n");
         const m = raw.match(/\{[\s\S]*\}/);
         if (m) { const p = JSON.parse(m[0]); title = p.title || title; caption = p.caption || ""; hashtags = Array.isArray(p.hashtags) ? p.hashtags : []; }
-        if (!caption) caption = raw.trim();
-      } catch (e: any) { return { ok: false, content: `Erro ao gerar a legenda: ${e?.message || e}` }; }
+      } catch { /* JSON torto: usa o texto cru abaixo */ }
+      if (!caption) caption = raw;
 
       // Novo rascunho reaproveitando a MESMA imagem/slides — só muda plataforma + legenda.
       const { data: inserted, error: insErr } = await ctx.userClient.from("generated_contents").insert({
@@ -1045,22 +1090,14 @@ O QUE MUDAR (siga à risca): ${input.instrucao}
 ${voice}
 Gancho forte na 1ª linha, parágrafos curtos, CTA leve. ${plataforma === "linkedin" ? "Máx 3000 chars, 3-5 hashtags." : plataforma === "x" ? "Bem curto. Máx 280 chars, 1-2 hashtags." : "Máx 2200 chars, 8-12 hashtags."}
 Responda SOMENTE JSON: {"caption":"a legenda completa","hashtags":["#..."]}`;
-      const userContent: any[] = [{ type: "text", text: capPrompt }];
-      if (img) userContent.push({ type: "image", source: { type: "url", url: img } });
       let caption = "", hashtags: string[] = [];
+      const raw = await textoPorIA(ctx, "editar_legenda", capPrompt, img);
+      if (!raw) return { ok: false, content: `Não consegui reescrever a legenda agora. ${FALHA_NOSSA}` };
       try {
-        const r = await fetch("https://api.anthropic.com/v1/messages", {
-          method: "POST",
-          headers: { "x-api-key": ctx.anthropicKey, "anthropic-version": "2023-06-01", "content-type": "application/json" },
-          body: JSON.stringify({ model: "claude-haiku-4-5", max_tokens: 1200, messages: [{ role: "user", content: userContent }] }),
-        });
-        const d = await r.json();
-        if (!r.ok) return { ok: false, content: `Não consegui reescrever a legenda agora (${d?.error?.message || r.status}). Tente de novo.` };
-        const raw = (d.content || []).filter((b: any) => b.type === "text").map((b: any) => b.text).join("\n");
         const m = raw.match(/\{[\s\S]*\}/);
         if (m) { const p = JSON.parse(m[0]); caption = p.caption || ""; hashtags = Array.isArray(p.hashtags) ? p.hashtags : []; }
-        if (!caption) caption = raw.trim();
-      } catch (e: any) { return { ok: false, content: `Erro ao reescrever a legenda: ${e?.message || e}` }; }
+      } catch { /* JSON torto: usa o texto cru abaixo */ }
+      if (!caption) caption = raw;
       if (!caption) return { ok: false, content: "A legenda voltou vazia. Tenta de novo com mais detalhe do que mudar." };
 
       // Atualiza NO LUGAR (mesma peça, mesma imagem) — só o texto muda. patchDeLegenda apaga as variantes
@@ -1423,19 +1460,8 @@ OBJETIVO: ${input.objetivo}
 ${input.temas ? `TEMAS/OBSERVAÇÕES: ${input.temas}` : ""}
 Para cada dia dê: data (YYYY-MM-DD), tema (específico, não genérico), formato (post | carrossel | story), e um gancho curto.
 Responda em português, como uma lista dia a dia clara e enxuta pro usuário aprovar. No fim, pergunte se ele quer que você gere e agende.`;
-      try {
-        const res = await fetch("https://api.anthropic.com/v1/messages", {
-          method: "POST",
-          headers: { "x-api-key": ctx.anthropicKey, "anthropic-version": "2023-06-01", "content-type": "application/json" },
-          body: JSON.stringify({ model: "claude-sonnet-4-6", max_tokens: 1500, messages: [{ role: "user", content: prompt }] }),
-        });
-        const d = await res.json();
-        if (!res.ok) return { ok: false, content: `Não consegui montar o plano agora (${d?.error?.message || res.status}).` };
-        const text = (d.content || []).filter((b: any) => b.type === "text").map((b: any) => b.text).join("\n").trim();
-        return { ok: true, content: text || "Plano vazio — peça ao usuário pra detalhar o objetivo." };
-      } catch (e: any) {
-        return { ok: false, content: `Erro ao planejar: ${e?.message || e}` };
-      }
+      const text = await textoPorIA(ctx, "planejar_calendario", prompt, null, { sonnet: true, maxTokens: 1500 });
+      return text ? { ok: true, content: text } : { ok: false, content: `Não consegui montar o plano agora. ${FALHA_NOSSA}` };
     }
 
     // ── Gated (só chegam aqui DEPOIS de confirmadas pelo usuário) ──

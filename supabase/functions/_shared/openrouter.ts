@@ -7,6 +7,7 @@
 // Ver docs/arquitetura/openrouter-multi-modelo.md (T01).
 
 import { track, statusFromError } from "./telemetry.ts";
+import { GOOGLE_CHAT_URL, GOOGLE_TEXT_MODEL, assinaturaDe, corpoGoogle, custoGoogle } from "./google-direto.ts";
 
 declare const Deno: { env: { get(k: string): string | undefined } };
 
@@ -15,7 +16,7 @@ const OR_URL = "https://openrouter.ai/api/v1/chat/completions";
 // ── Tipos (formato Anthropic, que o ai-agent usa) ──
 export type AnthropicBlock =
   | { type: "text"; text: string }
-  | { type: "tool_use"; id: string; name: string; input: any }
+  | { type: "tool_use"; id: string; name: string; input: any; assinatura?: string }
   | { type: "tool_result"; tool_use_id: string; content: any; is_error?: boolean }
   | { type: "image"; source: { type: "url"; url: string } | { type: "base64"; media_type: string; data: string } };
 export type AnthropicMsg = { role: "user" | "assistant"; content: string | AnthropicBlock[] };
@@ -86,7 +87,7 @@ export function fromOpenAIResponse(choice: any): { content: AnthropicBlock[]; st
   for (const tc of (msg.tool_calls || [])) {
     let input: any = {};
     try { input = JSON.parse(tc.function?.arguments || "{}"); } catch { input = {}; }
-    content.push({ type: "tool_use", id: tc.id || ("call_" + Math.random().toString(36).slice(2)), name: tc.function?.name, input });
+    content.push({ type: "tool_use", id: tc.id || ("call_" + Math.random().toString(36).slice(2)), name: tc.function?.name, input, ...(assinaturaDe(tc) ? { assinatura: assinaturaDe(tc) } : {}) });
   }
   const stop = choice?.finish_reason === "tool_calls" || content.some((b) => b.type === "tool_use") ? "tool_use" : "end_turn";
   if (!content.length) content.push({ type: "text", text: "" });
@@ -271,17 +272,65 @@ export async function orChat(opts: {
       log("error", { error: msg, statusCode: statusFromError(msg) });
     }
   }
+
+  // A chain inteira falhou: o Google direto tem cobrança própria e segura o chat de pé (ver google-direto.ts).
+  const googleKey = Deno.env.get("GOOGLE_AI_API_KEY");
+  if (googleKey) {
+    const tStart = Date.now();
+    const registra = (status: "ok" | "error", extra: Record<string, unknown>) => track({
+      kind: "text", provider: "google-direct", model: GOOGLE_TEXT_MODEL,
+      userId: opts.telemetry?.userId ?? null, contentId: opts.telemetry?.contentId ?? null, action: opts.telemetry?.action ?? null,
+      durationMs: Date.now() - tStart, status, ...extra,
+    } as any);
+    try {
+      const r = await turnoGoogle(googleKey, baseBody, opts);
+      registra("ok", { costUsd: r.usage?.cost ?? null, metadata: { entrada: r.usage?.prompt_tokens ?? null, saida: r.usage?.completion_tokens ?? null } });
+      console.warn(`[openrouter] RESERVA DE TEXTO EM USO (google-direct): conferir o saldo do OpenRouter`);
+      return r;
+    } catch (e: any) {
+      const msg = String(e?.message || e);
+      if (consumidorSumiu(msg)) throw e;
+      console.warn(`[openrouter] reserva do Google falhou: ${msg.slice(0, 400)}`);
+      registra("error", { error: msg.slice(0, 300), statusCode: statusFromError(msg) });
+    }
+  }
   throw lastErr || new Error("OpenRouter: toda a modelChain falhou");
 }
 
+async function turnoGoogle(
+  key: string, baseBody: any, opts: { messages: AnthropicMsg[]; stream?: boolean; onText?: (d: string) => void },
+): Promise<OrChatResult> {
+  const assinaturas: Record<string, string> = {};
+  for (const m of opts.messages) {
+    if (!Array.isArray(m.content)) continue;
+    for (const b of m.content) if (b.type === "tool_use" && b.assinatura) assinaturas[b.id] = b.assinatura;
+  }
+  const corpo = await corpoGoogle(baseBody, assinaturas);
+  const headers = { Authorization: `Bearer ${key}`, "Content-Type": "application/json" };
+  let r: OrChatResult;
+  if (opts.stream) {
+    r = await streamOne(GOOGLE_TEXT_MODEL, { ...corpo, stream_options: { include_usage: true } }, headers, opts.onText, GOOGLE_CHAT_URL);
+  } else {
+    const res = await fetch(GOOGLE_CHAT_URL, { method: "POST", headers, body: JSON.stringify({ ...corpo, model: GOOGLE_TEXT_MODEL }) });
+    const raw = await res.text();
+    if (!res.ok) throw new Error(`Google ${GOOGLE_TEXT_MODEL} HTTP ${res.status}: ${raw.slice(0, 400)}`);
+    const data = JSON.parse(raw);
+    r = { ...fromOpenAIResponse(data.choices?.[0]), model: GOOGLE_TEXT_MODEL, usage: data.usage || null };
+  }
+  return { ...r, model: `google-direct/${GOOGLE_TEXT_MODEL}`, usage: r.usage ? { ...r.usage, cost: custoGoogle(r.usage) } : null };
+}
+
 // Streaming SSE (chat interativo). Acumula tool_calls e emite texto por onText.
-async function streamOne(model: string, baseBody: any, headers: any, onText?: (d: string) => void): Promise<OrChatResult> {
-  const res = await tfetch(OR_URL, { method: "POST", headers, body: JSON.stringify({ ...baseBody, model, stream: true }) }, 60000);
-  if (!res.ok || !res.body) throw new Error(`OpenRouter ${model} stream HTTP ${res.status}`);
+async function streamOne(model: string, baseBody: any, headers: any, onText?: (d: string) => void, url = OR_URL): Promise<OrChatResult> {
+  const res = await tfetch(url, { method: "POST", headers, body: JSON.stringify({ ...baseBody, model, stream: true }) }, 60000);
+  if (!res.ok || !res.body) {
+    const motivo = res.ok ? "" : (await res.text().catch(() => "")).slice(0, 300);
+    throw new Error(`${url === OR_URL ? "OpenRouter" : "Google"} ${model} stream HTTP ${res.status}: ${motivo}`);
+  }
   const reader = res.body.getReader();
   const dec = new TextDecoder();
   let buf = "", text = "";
-  const toolAcc: Record<number, { id?: string; name?: string; args: string }> = {};
+  const toolAcc: Record<number, { id?: string; name?: string; args: string; assinatura?: string }> = {};
   let usage: any = null, finish = "";
   while (true) {
     const { done, value } = await reader.read();
@@ -300,8 +349,11 @@ async function streamOne(model: string, baseBody: any, headers: any, onText?: (d
       const d = ch.delta || {};
       if (d.content) { text += d.content; onText?.(d.content); }
       for (const tc of (d.tool_calls || [])) {
-        const idx = tc.index ?? 0;
+        let idx = tc.index ?? 0;
+        // O Google pode mandar chamadas paralelas com o mesmo índice; id diferente é outra ferramenta.
+        if (tc.id && toolAcc[idx]?.id && toolAcc[idx].id !== tc.id) idx = Object.keys(toolAcc).length;
         toolAcc[idx] ||= { args: "" };
+        if (assinaturaDe(tc)) toolAcc[idx].assinatura = assinaturaDe(tc);
         if (tc.id) toolAcc[idx].id = tc.id;
         if (tc.function?.name) toolAcc[idx].name = tc.function.name;
         if (tc.function?.arguments) toolAcc[idx].args += tc.function.arguments;
@@ -313,7 +365,7 @@ async function streamOne(model: string, baseBody: any, headers: any, onText?: (d
   for (const k of Object.keys(toolAcc)) {
     const t = toolAcc[+k];
     let input: any = {}; try { input = JSON.parse(t.args || "{}"); } catch { input = {}; }
-    content.push({ type: "tool_use", id: t.id || ("call_" + k), name: t.name!, input });
+    content.push({ type: "tool_use", id: t.id || ("call_" + k), name: t.name!, input, ...(t.assinatura ? { assinatura: t.assinatura } : {}) });
   }
   if (!content.length) content.push({ type: "text", text: "" });
   const stop_reason = finish === "tool_calls" || content.some((b) => b.type === "tool_use") ? "tool_use" : "end_turn";

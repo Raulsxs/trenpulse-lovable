@@ -26,6 +26,7 @@
  */
 
 import Anthropic from "npm:@anthropic-ai/sdk";
+import { visaoGoogle } from "./google-direto.ts";
 
 /**
  * Replicate (modelos Anthropic/Gemini) ÀS VEZES devolve a saída com UTF-8 DUPLO-ENCODADO (acentos,
@@ -385,8 +386,10 @@ export async function fetchVisionJson(
   if (Deno.env.get("REPLICATE_API_TOKEN")) {
     const rep = await fetchVisionReplicate(textPrompt, imageUrls, opts);
     if (rep.ok) return rep;
-    console.warn(`[ai-gateway] vision Replicate falhou (${rep.status}: ${rep.text.slice(0, 80)}) — fallback Anthropic`);
+    console.warn(`[ai-gateway] vision Replicate falhou (${rep.status}: ${rep.text.slice(0, 80)}) — tentando Google direto`);
   }
+  const google = await visaoGoogle(textPrompt, imageUrls, opts?.maxTokens);
+  if (google.ok) return google;
   return fetchVisionAnthropic(textPrompt, imageUrls, opts);
 }
 
